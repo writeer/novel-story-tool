@@ -388,6 +388,66 @@ app.delete('/api/projects/:id/outlines/:oid/nodes/:nid', (req, res) => {
 });
 
 /* ======================================================================
+ * 分卷接口（章节按卷组织）
+ * ==================================================================== */
+
+/** 只接受项目里真实存在的分卷 ID，其余一律视为未分卷 */
+function normalizeVolumeId(project, value) {
+  if (!value) return null;
+  return (project.volumes || []).some((v) => v.id === value) ? value : null;
+}
+
+// 新建分卷
+app.post('/api/projects/:id/volumes', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const title = String((req.body || {}).title || '').trim();
+  if (!title) return fail(res, 400, '分卷名称不能为空');
+  const maxOrder = (project.volumes || []).reduce((m, v) => Math.max(m, Number(v.order) || 0), 0);
+  const volume = {
+    id: store.genId('vol'),
+    title,
+    order: maxOrder + 1,
+    createdAt: new Date().toISOString()
+  };
+  project.volumes.push(volume);
+  store.writeProject(project);
+  ok(res, volume);
+});
+
+// 更新分卷名称 / 顺序
+app.put('/api/projects/:id/volumes/:vid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const volume = (project.volumes || []).find((v) => v.id === req.params.vid);
+  if (!volume) return fail(res, 404, '分卷不存在');
+  const body = req.body || {};
+  if (typeof body.title === 'string' && body.title.trim()) volume.title = body.title.trim();
+  if (body.order !== undefined && !Number.isNaN(Number(body.order))) volume.order = Number(body.order);
+  store.writeProject(project);
+  ok(res, volume);
+});
+
+// 删除分卷：卷内章节回到「未分卷」，不连带删除正文
+app.delete('/api/projects/:id/volumes/:vid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  if (!(project.volumes || []).some((v) => v.id === req.params.vid)) {
+    return fail(res, 404, '分卷不存在');
+  }
+  project.volumes = project.volumes.filter((v) => v.id !== req.params.vid);
+  let moved = 0;
+  (project.chapters || []).forEach((c) => {
+    if (c.volumeId === req.params.vid) {
+      c.volumeId = null;
+      moved += 1;
+    }
+  });
+  store.writeProject(project);
+  ok(res, { id: req.params.vid, movedChapters: moved });
+});
+
+/* ======================================================================
  * 章节接口（正文写作）
  * ==================================================================== */
 
@@ -404,6 +464,7 @@ function normalizeChapter(raw, project) {
     id: store.genId('chap'),
     title: body.title || `第 ${maxChapter + 1} 章`,
     chapter: Number.isFinite(Number(body.chapter)) ? Number(body.chapter) : maxChapter + 1,
+    volumeId: normalizeVolumeId(project, body.volumeId),
     content,
     summary: body.summary || '',
     status: body.status || 'draft',
@@ -442,6 +503,9 @@ app.put('/api/projects/:id/chapters/:chid', (req, res) => {
   }
   if (body.chapter !== undefined && !Number.isNaN(Number(body.chapter))) {
     chapter.chapter = Number(body.chapter);
+  }
+  if (body.volumeId !== undefined) {
+    chapter.volumeId = normalizeVolumeId(project, body.volumeId);
   }
   chapter.updatedAt = new Date().toISOString();
   store.writeProject(project);

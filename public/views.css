@@ -47,6 +47,49 @@
   font-size: 12px;
   margin-left: 4px;
 }
+.pane-head-actions { display: flex; gap: 4px; }
+
+/* 分卷分组 */
+.volume-block { margin-bottom: 4px; }
+.volume-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 6px;
+}
+.volume-head:hover { background: var(--bg); }
+.volume-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 0;
+  text-align: left;
+}
+.volume-toggle:disabled { cursor: default; }
+.volume-caret { width: 10px; flex: none; color: var(--text-3); }
+.volume-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.volume-toggle em { font-style: normal; color: var(--text-3); font-size: 11px; flex: none; }
+.volume-actions { display: flex; gap: 2px; opacity: 0; transition: opacity .15s; flex: none; }
+.volume-head:hover .volume-actions { opacity: 1; }
+.volume-act {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.volume-act:hover { background: var(--panel-soft); color: var(--primary); }
+.volume-empty { font-size: 12px; color: var(--text-3); margin: 2px 0 6px 18px; }
+.volume-loose .volume-toggle { color: var(--text-3); }
 .chapter-list {
   flex: 1;
   overflow-y: auto;
@@ -111,6 +154,7 @@
   font-weight: 600;
 }
 .editor-status { width: 92px; flex: none; }
+.editor-volume { width: 108px; flex: none; }
 .editor-meta {
   font-size: 12px;
   color: var(--text-3);
@@ -249,6 +293,8 @@
   font-weight: 500;
 }
 .mm-node { cursor: pointer; }
+.mm-group, .mm-root { cursor: pointer; }
+.mm-group:hover rect { fill: var(--accent-soft); }
 .mm-node rect {
   fill: var(--node-fill);
   stroke: var(--border-strong);

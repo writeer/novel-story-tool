@@ -12,11 +12,30 @@ const writingState = {
   timer: null,
   dirty: false,
   saving: false,
-  reading: false
+  reading: false,
+  // 折叠的分卷 ID，避免每次切换章节都重置
+  collapsed: new Set()
 };
 
+/** 分卷按 order 排序 */
+function volumeList() {
+  return [...(state.project.volumes || [])].sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+function findVolume(id) {
+  return volumeList().find((v) => v.id === id) || null;
+}
+
+/** 章节排序：先按所属分卷顺序，未分卷排最后，卷内按章节号 */
 function sortedChapters() {
-  return [...(state.project.chapters || [])].sort((a, b) => (a.chapter || 0) - (b.chapter || 0));
+  const volumes = volumeList();
+  const order = new Map(volumes.map((v, i) => [v.id, i]));
+  return [...(state.project.chapters || [])].sort((a, b) => {
+    const oa = order.has(a.volumeId) ? order.get(a.volumeId) : 9999;
+    const ob = order.has(b.volumeId) ? order.get(b.volumeId) : 9999;
+    if (oa !== ob) return oa - ob;
+    return (a.chapter || 0) - (b.chapter || 0);
+  });
 }
 
 function currentChapter() {
@@ -55,53 +74,58 @@ function renderWriting() {
       <div class="page-head">
         <div>
           <h1 class="page-title">写作</h1>
-          <p class="page-sub">按章节管理正文，编辑时自动保存</p>
+          <p class="page-sub">先建分卷，再在卷内创建章节，编辑时自动保存</p>
         </div>
-        <div class="page-actions"><button class="btn btn-primary" id="chAddEmpty">新建第一章</button></div>
+        <div class="page-actions">
+          <button class="btn" id="volAddEmpty">新建分卷</button>
+          <button class="btn btn-primary" id="chAddEmpty">新建第一章</button>
+        </div>
       </div>
       <div class="empty">
         还没有章节，点击「新建第一章」开始写作<br/>
-        <span style="font-size:12px">在大纲页规划剧情节点后，写作时会自动显示本章大纲与出场角色</span>
+        <span style="font-size:12px">长篇建议先建立分卷；在大纲页规划剧情节点后，写作时会自动显示本章大纲与出场角色</span>
       </div>`;
-    $('#chAddEmpty').onclick = addChapter;
+    $('#chAddEmpty').onclick = () => addChapter(null);
+    $('#volAddEmpty').onclick = () => openVolumeForm();
     return;
   }
 
-  const listHtml = chapters
-    .map(
-      (c) => `
-      <div class="chapter-item ${c.id === ch.id ? 'active' : ''}" data-ch="${c.id}">
-        <div class="chapter-item-main">
-          <span class="chapter-no">${c.chapter || '?'}</span>
-          <span class="chapter-name">${h(c.title || '未命名章节')}</span>
-        </div>
-        <span class="chapter-words">${c.wordCount || 0} 字</span>
-      </div>`
-    )
-    .join('');
-
   const idx = chapters.findIndex((c) => c.id === ch.id);
   const totalWords = chapters.reduce((s, c) => s + (c.wordCount || 0), 0);
+  const volumes = volumeList();
+  const volumeOptions = [
+    `<option value="" ${!ch.volumeId ? 'selected' : ''}>未分卷</option>`,
+    ...volumes.map(
+      (v) => `<option value="${v.id}" ${ch.volumeId === v.id ? 'selected' : ''}>${h(v.title)}</option>`
+    )
+  ].join('');
 
   $('#tabWriting').innerHTML = `
     <div class="writing-layout">
       <aside class="chapter-pane">
         <div class="pane-head">
           <span>章节 <em>${chapters.length}</em></span>
-          <button class="btn btn-sm" id="chAdd">+ 新建</button>
+          <div class="pane-head-actions">
+            <button class="btn btn-sm" id="volAdd">+ 分卷</button>
+            <button class="btn btn-sm" id="chAdd">+ 章节</button>
+          </div>
         </div>
-        <div class="chapter-list" id="chapterList">${listHtml}</div>
-        <div class="pane-foot">总字数 ${totalWords}</div>
+        <div class="chapter-list" id="chapterList">${renderChapterListHtml(chapters, ch)}</div>
+        <div class="pane-foot">总字数 ${totalWords} · ${volumes.length} 卷</div>
       </aside>
 
       <section class="editor-pane">
         <div class="editor-toolbar">
           <input class="input editor-title" id="chTitle" value="${h(ch.title)}" />
+          <select class="select editor-volume" id="chVolume" title="所属分卷">${volumeOptions}</select>
           <select class="select editor-status" id="chStatus">
             <option value="draft" ${ch.status === 'draft' ? 'selected' : ''}>草稿</option>
             <option value="revising" ${ch.status === 'revising' ? 'selected' : ''}>修改中</option>
             <option value="done" ${ch.status === 'done' ? 'selected' : ''}>已完成</option>
           </select>
+          <button class="btn btn-sm btn-ai" id="chAiContinue">AI 续写</button>
+          <button class="btn btn-sm btn-ai" id="chAiExpand">AI 扩写</button>
+          <button class="btn btn-sm btn-ai" id="chAiPolish">AI 润色</button>
           <span class="editor-meta" id="chWordCount">${ch.wordCount || 0} 字</span>
           <span class="editor-meta save-state" id="chSaveState">已保存</span>
           <button class="btn btn-sm" id="chReading">阅读</button>
@@ -111,7 +135,7 @@ function renderWriting() {
           placeholder="从这里开始写正文……&#10;&#10;建议：一段一节，空行分段。">${h(ch.content || '')}</textarea>
         <div class="editor-pager">
           <button class="btn btn-sm" id="chPrev" ${idx <= 0 ? 'disabled' : ''}>← 上一章</button>
-          <span class="pager-info">第 ${ch.chapter} 章 / 共 ${chapters.length} 章</span>
+          <span class="pager-info">第 ${ch.chapter} 章 / 共 ${chapters.length} 章${findVolume(ch.volumeId) ? ` · ${h(findVolume(ch.volumeId).title)}` : ''}</span>
           <button class="btn btn-sm" id="chNext" ${idx >= chapters.length - 1 ? 'disabled' : ''}>下一章 →</button>
         </div>
       </section>
@@ -127,13 +151,167 @@ function renderWriting() {
         </div>
         <div class="panel">
           <div class="panel-title">写作提示</div>
-          <p class="hint" style="margin:0">编辑后 1 秒自动保存，Ctrl+S 可立即保存。切换章节或视图前也会自动落盘。</p>
+          <p class="hint" style="margin:0">编辑后 1 秒自动保存，Ctrl+S 可立即保存。AI 续写会追加到正文末尾，扩写与润色会替换选中内容或整章。</p>
         </div>
       </aside>
     </div>`;
 
+  bindChapterList();
   bindEditorEvents(ch);
   renderChapterContext(ch);
+}
+
+/** 左侧分卷 + 章节列表 HTML */
+function renderChapterListHtml(chapters, active) {
+  const volumes = volumeList();
+  const groups = volumes.map((v) => ({
+    id: v.id,
+    title: v.title,
+    items: chapters.filter((c) => c.volumeId === v.id)
+  }));
+  const loose = chapters.filter((c) => !volumes.some((v) => v.id === c.volumeId));
+  // 没有分卷时直接显示「未分卷」，保证旧项目仍能正常写作
+  if (loose.length || !volumes.length) groups.push({ id: '', title: '未分卷', items: loose });
+
+  const itemHtml = (c) => `
+      <div class="chapter-item ${c.id === active.id ? 'active' : ''}" data-ch="${c.id}">
+        <div class="chapter-item-main">
+          <span class="chapter-no">${c.chapter || '?'}</span>
+          <span class="chapter-name">${h(c.title || '未命名章节')}</span>
+        </div>
+        <span class="chapter-words">${c.wordCount || 0} 字</span>
+      </div>`;
+
+  return groups
+    .map((g) => {
+      const collapsed = Boolean(g.id) && writingState.collapsed.has(g.id);
+      const actions = g.id
+        ? `<span class="volume-actions">
+             <button class="volume-act" data-vol-add="${g.id}" title="在本卷新建章节">+</button>
+             <button class="volume-act" data-vol-edit="${g.id}" title="重命名分卷">设置</button>
+             <button class="volume-act" data-vol-del="${g.id}" title="删除分卷">删除</button>
+           </span>`
+        : `<span class="volume-actions"><button class="volume-act" data-vol-add="" title="新建章节">+</button></span>`;
+      return `
+      <div class="volume-block ${g.id ? '' : 'volume-loose'}" data-vol="${g.id}">
+        <div class="volume-head">
+          <button class="volume-toggle" data-vol-toggle="${g.id}" ${g.id ? '' : 'disabled'}>
+            <span class="volume-caret">${collapsed ? '▸' : '▾'}</span>
+            <span class="volume-title">${h(g.title)}</span>
+            <em>${g.items.length} 章</em>
+          </button>
+          ${actions}
+        </div>
+        ${
+          collapsed
+            ? ''
+            : `<div class="volume-chapters">${
+                g.items.map(itemHtml).join('') || '<p class="volume-empty">本卷还没有章节</p>'
+              }</div>`
+        }
+      </div>`;
+    })
+    .join('');
+}
+
+/** 只重绘章节列表，保留编辑区状态与光标 */
+function refreshChapterList() {
+  const list = $('#chapterList');
+  const ch = currentChapter();
+  if (!list || !ch) return;
+  list.innerHTML = renderChapterListHtml(sortedChapters(), ch);
+  bindChapterList();
+}
+
+function bindChapterList() {
+  const list = $('#chapterList');
+  if (!list) return;
+  $$('.chapter-item', list).forEach((el) => {
+    el.onclick = () => selectChapter(el.dataset.ch);
+  });
+  $$('[data-vol-toggle]', list).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const id = b.dataset.volToggle;
+      if (!id) return;
+      if (writingState.collapsed.has(id)) writingState.collapsed.delete(id);
+      else writingState.collapsed.add(id);
+      refreshChapterList();
+    };
+  });
+  $$('[data-vol-add]', list).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      addChapter(b.dataset.volAdd || null);
+    };
+  });
+  $$('[data-vol-edit]', list).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      openVolumeForm(findVolume(b.dataset.volEdit));
+    };
+  });
+  $$('[data-vol-del]', list).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      deleteVolume(b.dataset.volDel);
+    };
+  });
+}
+
+/** 新建 / 重命名分卷 */
+function openVolumeForm(volume) {
+  const editing = Boolean(volume);
+  const v = volume || {};
+  const { root, close } = openModal({
+    title: editing ? '编辑分卷' : '新建分卷',
+    body: `<div class="field"><label>分卷名称 *</label><input class="input" id="vTitle" value="${h(v.title || '')}" placeholder="例如：第一卷 风起青萍" /></div>`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="vSave">保存</button>`
+  });
+  $('#vTitle', root).focus();
+  $('#vSave', root).onclick = async () => {
+    const title = $('#vTitle', root).value.trim();
+    if (!title) return toast('请填写分卷名称', 'error');
+    try {
+      await writingSave(true);
+      if (editing) {
+        const saved = await api(`/api/projects/${state.project.id}/volumes/${v.id}`, 'PUT', { title });
+        Object.assign(v, saved);
+      } else {
+        const created = await api(`/api/projects/${state.project.id}/volumes`, 'POST', { title });
+        state.project.volumes.push(created);
+      }
+      close();
+      toast(editing ? '分卷已更新' : '分卷已创建', 'success');
+      renderWriting();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
+/** 删除分卷：卷内章节回到未分卷，正文不丢 */
+async function deleteVolume(id) {
+  const vol = findVolume(id);
+  if (!vol) return;
+  const count = (state.project.chapters || []).filter((c) => c.volumeId === id).length;
+  const tip = count
+    ? `删除分卷「${vol.title}」后，卷内 ${count} 章会回到「未分卷」，正文不会丢失。确定删除？`
+    : `确定删除空分卷「${vol.title}」？`;
+  if (!(await confirmDialog(tip, '删除'))) return;
+  try {
+    await writingSave(true);
+    await api(`/api/projects/${state.project.id}/volumes/${id}`, 'DELETE');
+    state.project.volumes = (state.project.volumes || []).filter((v) => v.id !== id);
+    (state.project.chapters || []).forEach((c) => {
+      if (c.volumeId === id) c.volumeId = null;
+    });
+    writingState.collapsed.delete(id);
+    renderWriting();
+    toast('已删除分卷', 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
 }
 
 function bindEditorEvents(ch) {
@@ -165,11 +343,9 @@ function bindEditorEvents(ch) {
   titleEl.addEventListener('keydown', onKey);
   contentEl.addEventListener('keydown', onKey);
 
-  $$('.chapter-item', $('#chapterList')).forEach((el) => {
-    el.onclick = () => selectChapter(el.dataset.ch);
-  });
-
-  $('#chAdd').onclick = addChapter;
+  bindChapterList();
+  $('#chAdd').onclick = () => addChapter(currentChapter() ? currentChapter().volumeId || null : null);
+  $('#volAdd').onclick = () => openVolumeForm();
   $('#chReading').onclick = async () => {
     await writingSave(true);
     writingState.reading = true;
@@ -178,6 +354,24 @@ function bindEditorEvents(ch) {
   $('#chDelete').onclick = deleteChapter;
   $('#chPrev').onclick = () => moveChapter(-1);
   $('#chNext').onclick = () => moveChapter(1);
+
+  // 章节归属分卷：先落盘正文，再单独更新 volumeId
+  $('#chVolume').onchange = async (e) => {
+    const volumeId = e.target.value || null;
+    await writingSave(true);
+    try {
+      const updated = await api(`/api/projects/${state.project.id}/chapters/${ch.id}`, 'PUT', { volumeId });
+      Object.assign(ch, updated);
+      refreshChapterList();
+      toast('已调整所属分卷', 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+
+  $('#chAiContinue').onclick = () => aiChapterContinue(ch);
+  $('#chAiExpand').onclick = () => aiChapterExpand(ch);
+  $('#chAiPolish').onclick = () => aiChapterPolish(ch);
 }
 
 /** 右侧上下文：本章大纲节点 + 出场角色 */
@@ -200,9 +394,14 @@ function renderChapterContext(ch, liveContent) {
         </div>`
           )
           .join('')
-      : '<p class="hint" style="margin:0">本章还没有大纲节点，可到「大纲」或「时间线」页添加</p>';
+      : '<p class="hint" style="margin:0">本章还没有大纲节点，可到「大纲」页添加</p>';
     $$('[data-node]', outlineEl).forEach((el) => {
-      el.onclick = () => openNodeForm(state.project.timeline.find((n) => n.id === el.dataset.node));
+      // 节点可能属于任意一本大纲，用 locateOutlineNode 定位，避免写死剧情大纲
+      const loc = locateOutlineNode(el.dataset.node);
+      el.onclick = () => {
+        if (!loc) return;
+        openNodeForm(loc.outline, loc.node);
+      };
     });
   }
 
@@ -297,13 +496,16 @@ async function moveChapter(delta) {
   else renderWriting();
 }
 
-async function addChapter() {
+async function addChapter(volumeId) {
   await writingSave(true);
   const list = sortedChapters();
   const max = list.reduce((m, c) => Math.max(m, Number(c.chapter) || 0), 0);
+  // 未显式指定分卷时沿用当前章节所属分卷；显式传 null 表示放进「未分卷」
+  const targetVolume = volumeId === undefined ? (currentChapter() || {}).volumeId || null : volumeId;
   try {
     const ch = await api(`/api/projects/${state.project.id}/chapters`, 'POST', {
-      title: `第 ${max + 1} 章`
+      title: `第 ${max + 1} 章`,
+      volumeId: targetVolume
     });
     state.project.chapters.push(ch);
     writingState.chapterId = ch.id;
@@ -330,6 +532,129 @@ async function deleteChapter() {
   } catch (e) {
     toast(e.message, 'error');
   }
+}
+
+/* ---------------- 章节 AI：续写 / 扩写 / 润色 ---------------- */
+
+/** 把 AI 结果写回编辑器并立即保存，保持字数、上下文与左侧列表同步 */
+function applyEditorContent(text) {
+  const el = $('#chContent');
+  const ch = currentChapter();
+  if (!el || !ch) return;
+  el.value = text;
+  writingState.dirty = true;
+  setSaveState('未保存');
+  updateWordCount(text);
+  renderChapterContext(ch, text);
+  writingSave(true);
+}
+
+/** 章节 AI 上下文：项目设定 + 本章大纲节点 + 正文尾部，避免把整本作品塞给模型 */
+function chapterAiContext(ch, extra) {
+  const plot = defaultPlotOutline();
+  const nodes = ((plot && plot.nodes) || []).filter((n) => Number(n.chapter) === Number(ch.chapter));
+  const vol = findVolume(ch.volumeId);
+  return {
+    ...projectContext(),
+    focusChapter: {
+      title: ch.title,
+      chapter: ch.chapter,
+      volume: vol ? vol.title : '未分卷',
+      status: ch.status,
+      outlineNodes: nodes.map((n) => ({ title: n.title, summary: n.summary, detail: n.detail })),
+      contentTail: String(ch.content || '').slice(-1500),
+      ...(extra || {})
+    }
+  };
+}
+
+/** AI 续写：接在正文末尾 */
+function aiChapterContinue(ch) {
+  const el = $('#chContent');
+  if (!el) return;
+  const content = el.value;
+  if (!content.trim()) return toast('先写一段正文，AI 才能接着续写', 'error');
+  openAIPanel({
+    title: `AI 续写 · ${ch.title}`,
+    scene: 'chapter_continue',
+    inputLabel: '续写方向（可留空，AI 会顺着正文往下写）',
+    placeholder: '例如：让两人在雨里摊牌，但先不要揭穿身份',
+    presets: ['顺着当前情节自然推进', '加入一个冲突转折', '增加一段情绪拉扯', '以悬念收尾'],
+    defaultInput: '请紧接正文结尾继续写，保持同一文风与节奏。',
+    context: chapterAiContext(ch, { contentTail: content.slice(-1500) }),
+    saveLabel: '追加到正文末尾',
+    onSave: async (payload, edited) => {
+      const text = (payload.data && payload.data.text) || edited || payload.content || '';
+      if (!String(text).trim()) throw new Error('AI 没有返回可用正文');
+      const next = `${content.replace(/\s+$/, '')}\n\n${String(text).trim()}`;
+      applyEditorContent(next);
+      toast('已追加续写内容', 'success');
+    }
+  });
+}
+
+/** AI 扩写：有选中就扩写选中片段，否则扩写整章 */
+function aiChapterExpand(ch) {
+  const el = $('#chContent');
+  if (!el) return;
+  const content = el.value;
+  const start = el.selectionStart;
+  const end = el.selectionEnd;
+  const selected = content.slice(start, end);
+  const hasSel = Boolean(selected.trim());
+  if (!hasSel && !content.trim()) return toast('先写一点内容，AI 才能扩写', 'error');
+  openAIPanel({
+    title: `AI 扩写 · ${ch.title}`,
+    scene: 'chapter_expand',
+    inputLabel: hasSel ? '对选中片段的扩写要求' : '对整章的扩写要求',
+    placeholder: '例如：重点写两人的对峙，加入一段雨夜场景',
+    presets: ['补足场景描写', '增加对话与动作', '强化情绪转折', '放慢节奏细化细节'],
+    defaultInput: hasSel
+      ? `把下面这段扩写成更完整的场景，保留原有情节：\n${selected}`
+      : '请基于本章大纲把现有正文扩写得更完整。',
+    context: chapterAiContext(ch, {
+      contentTail: content.slice(-1500),
+      selection: hasSel ? selected : ''
+    }),
+    saveLabel: hasSel ? '替换选中片段' : '替换整章正文',
+    onSave: async (payload, edited) => {
+      const d = payload.data || {};
+      const text = d.detail || d.text || edited || payload.content || '';
+      if (!String(text).trim()) throw new Error('AI 没有返回可用正文');
+      const next = hasSel
+        ? `${content.slice(0, start)}${String(text).trim()}${content.slice(end)}`
+        : String(text).trim();
+      applyEditorContent(next);
+      toast(hasSel ? '已替换选中片段' : '已替换整章正文', 'success');
+    }
+  });
+}
+
+/** AI 润色：不改变情节，输出完整正文并替换 */
+function aiChapterPolish(ch) {
+  const el = $('#chContent');
+  if (!el) return;
+  const content = el.value;
+  if (!content.trim()) return toast('本章还没有正文，先写一点再润色', 'error');
+  openAIPanel({
+    title: `AI 润色 · ${ch.title}`,
+    scene: 'chapter_polish',
+    inputLabel: '润色侧重（可留空）',
+    placeholder: '例如：保持冷峻文风，减少形容词，对话更口语',
+    presets: ['修正病句与重复', '增强画面感', '统一文风', '精简冗余表达'],
+    defaultInput: '请在不改变情节的前提下润色本章正文。',
+    context: chapterAiContext(ch, {
+      contentTail: content.slice(-1500),
+      contentText: content.slice(0, 8000)
+    }),
+    saveLabel: '替换为润色后正文',
+    onSave: async (payload, edited) => {
+      const text = (payload.data && payload.data.text) || edited || payload.content || '';
+      if (!String(text).trim()) throw new Error('AI 没有返回可用正文');
+      applyEditorContent(String(text).trim());
+      toast('已替换为润色后正文', 'success');
+    }
+  });
 }
 
 /** 阅读模式：隐藏编辑区，按段落分页阅读 */
@@ -495,7 +820,7 @@ function renderLegacyMindmap() {
           ${nodeEls.join('')}
         </g>
       </svg>
-      <div class="mindmap-hint">滚轮缩放 · 拖拽平移 · 点击节点编辑</div>
+      <div class="mindmap-hint">滚轮缩放 · 拖拽平移 · 点击节点编辑 · 点击章节分组改章节号</div>
     </div>`;
 
   $('#mmAdd').onclick = () => openNodeForm();
@@ -536,7 +861,7 @@ function renderLegacyMindmap() {
 
   svg.style.cursor = 'grab';
   svg.addEventListener('mousedown', (e) => {
-    if (e.target.closest('.mm-node')) return;
+    if (e.target.closest('.mm-node, .mm-group, .mm-root')) return;
     dragging = true;
     lastX = e.clientX;
     lastY = e.clientY;
@@ -1085,7 +1410,7 @@ function renderOutlineGraph(outline) {
       `<path class="mm-link" d="M ${ROOT_X + ROOT_W} ${rootY} C ${(ROOT_X + ROOT_W + GROUP_X) / 2} ${rootY}, ${(ROOT_X + ROOT_W + GROUP_X) / 2} ${gy}, ${GROUP_X} ${gy}" />`
     );
     groupEls.push(`
-      <g class="mm-group">
+      <g class="mm-group" data-group="${g.chapter}">
         <rect x="${GROUP_X}" y="${gy - 18}" width="${GROUP_W}" height="36" rx="18" />
         <text x="${GROUP_X + GROUP_W / 2}" y="${gy + 5}" text-anchor="middle">${
       g.chapter ? (isBioLike ? '序号 ' + g.chapter : '第 ' + g.chapter + ' 章') : '未分组'
@@ -1107,7 +1432,7 @@ function renderOutlineGraph(outline) {
   });
 
   const rootEl = `
-    <g class="mm-root">
+    <g class="mm-root" data-root="1">
       <rect x="${ROOT_X}" y="${rootY - 28}" width="${ROOT_W}" height="56" rx="10" />
       <text x="${ROOT_X + ROOT_W / 2}" y="${rootY + 5}" text-anchor="middle">${h(truncate(outline.title, 10))}</text>
     </g>`;
@@ -1122,11 +1447,25 @@ function renderOutlineGraph(outline) {
           ${nodeEls.join('')}
         </g>
       </svg>
-      <div class="mindmap-hint">滚轮缩放 · 拖拽平移 · 点击节点编辑</div>
+      <div class="mindmap-hint">滚轮缩放 · 拖拽平移 · 点击节点编辑 · 点击章节分组改章节号</div>
     </div>`;
 
   $$('.mm-node', $('#outlineBody')).forEach((el) => {
     el.onclick = () => openNodeForm(outline, (outline.nodes || []).find((n) => n.id === el.dataset.node));
+  });
+  // 章节分组可直接改章节号，整组节点一起移动；根节点打开大纲设置
+  $$('.mm-group', $('#outlineBody')).forEach((el) => {
+    el.onclick = () => {
+      const chapter = Number(el.dataset.group) || 0;
+      openChapterGroupForm(
+        outline,
+        chapter,
+        nodes.filter((n) => (Number(n.chapter) || 0) === chapter)
+      );
+    };
+  });
+  $$('.mm-root', $('#outlineBody')).forEach((el) => {
+    el.onclick = () => openOutlineForm(outline);
   });
 
   const svg = $('#mmSvg');
@@ -1158,7 +1497,7 @@ function renderOutlineGraph(outline) {
 
   svg.style.cursor = 'grab';
   svg.addEventListener('mousedown', (e) => {
-    if (e.target.closest('.mm-node')) return;
+    if (e.target.closest('.mm-node, .mm-group, .mm-root')) return;
     dragging = true;
     lastX = e.clientX;
     lastY = e.clientY;
@@ -1225,6 +1564,37 @@ function openOutlineForm(outline) {
         renderOutline();
       }
       toast('已保存', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
+/**
+ * 导图里的「第 N 章」分组：批量把整组节点移动到新的章节号。
+ * 逐个节点 PUT，数量通常很少，避免为这一次操作新增批量接口。
+ */
+function openChapterGroupForm(outline, chapter, nodes) {
+  if (!nodes.length) return;
+  const { root, close } = openModal({
+    title: `编辑章节分组 · ${chapter ? '第 ' + chapter + ' 章' : '未分组'}`,
+    body: `
+      <div class="field"><label>章节号 / 序号</label><input class="input" id="gChapter" type="number" min="1" value="${chapter || 1}" /></div>
+      <p class="hint">该分组下 ${nodes.length} 个节点会一起移动到新的章节号。</p>`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="gSave">保存</button>`
+  });
+
+  $('#gSave', root).onclick = async () => {
+    const next = Number($('#gChapter', root).value);
+    if (!next || next < 1) return toast('请填写有效的章节号', 'error');
+    if (next === chapter) return close();
+    try {
+      for (const n of nodes) {
+        await api(`/api/projects/${state.project.id}/outlines/${outline.id}/nodes/${n.id}`, 'PUT', { chapter: next });
+      }
+      close();
+      toast(`已把 ${nodes.length} 个节点移动到第 ${next} 章`, 'success');
+      refreshProject();
     } catch (e) {
       toast(e.message, 'error');
     }

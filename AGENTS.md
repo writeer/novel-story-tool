@@ -75,9 +75,12 @@ novel-story-tool/
           "foreshadowing": "", "status": "planned" }
       ] }
   ],
+  "volumes": [
+    { "id": "vol-xxxx", "title": "", "order": 1, "createdAt": "" }
+  ],
   "chapters": [
-    { "id": "chap-xxxx", "title": "", "chapter": 1, "content": "",
-      "summary": "", "status": "draft", "wordCount": 0, "updatedAt": "" }
+    { "id": "chap-xxxx", "title": "", "chapter": 1, "volumeId": "vol-xxxx | null",
+      "content": "", "summary": "", "status": "draft", "wordCount": 0, "updatedAt": "" }
   ],
   "world": [
     { "id": "world-xxxx", "name": "", "category": "地理|势力|历史|规则|物品|其他",
@@ -93,6 +96,7 @@ novel-story-tool/
 - 大纲可以有**多本**，用 `type` 区分：`master` 剧情总纲、`plot` 剧情大纲、`detail` 细纲、`character` 人物大纲、`bio` 小传、`setting` 设定大纲、`custom` 自定义。
 - 每本大纲的 `nodes` 独立存储，节点按 `chapter`（或序号）排序，缺省时追加到该大纲末尾。
 - `chapters` 与剧情大纲通过 `chapter` 序号关联：写作时按当前章节号筛选「本章大纲」。
+- 章节按分卷组织：`volumes` 独立存储，章节用 `volumeId` 归属；`volumeId` 为空归入「未分卷」。删除分卷只把章节移回未分卷，不删正文。章节排序 = 分卷 `order` → 章节号。
 - `wordCount` 由后端按「去除空白字符后的长度」计算，前端不自行写入。
 - 旧项目文件缺少 `chapters` / `world` / `outlines` 时，`readProject()` 会自动补齐；旧 `timeline` 会一次性迁移为第一本 `plot` 大纲并删除旧字段。
 - 项目至少保留一本大纲，删除最后一本会被后端拒绝。
@@ -126,8 +130,10 @@ novel-story-tool/
 | POST | `/api/projects/:id/outlines/:oid/nodes/batch` | 批量新增大纲节点 |
 | PUT/DELETE | `/api/projects/:id/outlines/:oid/nodes/:nid` | 更新/删除大纲节点（所有字段可改） |
 | GET | `/api/projects/:id/chapters` | 章节列表（按章节号排序） |
-| POST | `/api/projects/:id/chapters` | 新建章节 |
-| PUT/DELETE | `/api/projects/:id/chapters/:chid` | 更新/删除章节（更新时重算字数） |
+| POST | `/api/projects/:id/chapters` | 新建章节（可带 `volumeId`） |
+| PUT/DELETE | `/api/projects/:id/chapters/:chid` | 更新/删除章节（更新时重算字数，可改 `volumeId`） |
+| POST | `/api/projects/:id/volumes` | 新建分卷 |
+| PUT/DELETE | `/api/projects/:id/volumes/:vid` | 重命名分卷 / 删除分卷（卷内章节回到未分卷） |
 | GET | `/api/projects/:id/world` | 世界观条目列表 |
 | POST | `/api/projects/:id/world` | 新增世界观条目 |
 | PUT/DELETE | `/api/projects/:id/world/:wid` | 更新/删除世界观条目 |
@@ -157,7 +163,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 `outline_generate`、`worldview_expand`、`project_review`、
 `character_expand`、`character_contrast`、`character_batch`、
 `cp_design`、`relation_advice`、`love_triangle`、
-`chapter_expand`、`trope_generate`、`foreshadow`、
+`chapter_expand`、`chapter_continue`、`chapter_polish`、`trope_generate`、`foreshadow`、
 `fragment_sort`、`consistency_check`、`outline_polish`、`timeline_continue`。
 
 统一输出约定（`lib/ai.js` 的 `buildSystemPrompt` 自动追加）：
@@ -193,6 +199,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - **前端按视图分文件**：`app.js` 负责通用框架与项目/角色/关系/AI 面板；`views.js` 负责写作工作台、多本大纲（列表 + 导图）、世界观、角色详情。新增视图在 `renderCurrentView` 的分发表里登记，并同步在 `index.html` 加容器。
 - **大纲节点统一走大纲接口**：新增/更新/删除节点必须带 `outlineId`，禁止再写入已废弃的 `timeline` 字段；AI 落库统一使用 `addOutlineNodes()` 与 `updateOutlineNode()`。
 - **写作必须自动保存**：正文编辑采用 1 秒防抖自动保存，切换章节/视图/项目前调用 `WritingView.flush()`，不允许出现「切走即丢失」。
+- **写作按分卷组织**：章节必须通过 `volumeId` 归属分卷（可为空 = 未分卷）；新增章节一律走章节接口并带 `volumeId`，禁止在章节对象里写死卷名字符串。
+- **AI 改写正文必须走统一入口**：续写 / 扩写 / 润色分别用 `chapter_continue`、`chapter_expand`、`chapter_polish` 场景，结果统一经 `applyEditorContent()` 写回并立即保存，禁止绕过编辑器直接改 `project.json`。
 - **主题必须走变量**：颜色一律使用 `style.css` 的 CSS 变量；夜间覆盖只写在 `public/theme.css` 的 `html[data-theme="dark"]` 里，禁止在组件样式中硬编码只在浅色下成立的颜色。
 - **works 导出必须幂等**：写文件统一走 `writeIfChanged()` 比较内容；章节文件名按「章节号 + 标题」生成，删除/改名章节或作品时要同步清理旧文件。
 
@@ -233,6 +241,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 多本大纲改造后，旧 `timeline` 数据在界面上不可见 | 数据结构从单一 timeline 改为 outlines 数组 | 读取时做一次性迁移：旧 timeline 转入第一本 `plot` 大纲并写回、删除旧字段；迁移必须幂等且落盘 |
 | 2026-11-26 | 渲染后才生成的 AI 按钮在未配置时仍然显示 | `updateAiVisibility()` 只在启动时执行一次 | 每次 `renderCurrentView()` 结束后都要重新应用 AI 可见性 |
 | 2026-11-26 | 自动化浏览器中「夜间模式刷新后丢失」，但本地 Chrome 复测正常 | 自动化浏览器每次导航使用隔离的临时存储上下文，localStorage 不跨导航保留 | 验证 localStorage 相关功能必须用持久化 profile（如带 `--user-data-dir` 的 CDP 会话），不能仅凭临时上下文的测试结论判定失败 |
+| 2026-11-26 | 写作侧栏点击「本章大纲」节点报错，节点无法编辑 | 多本大纲改造删除了 `timeline` 字段，但该处仍用 `state.project.timeline.find(...)` | 跨模块引用大纲节点必须用 `locateOutlineNode()`；迁移旧结构后要全局搜索废弃字段名 |
 
 ### 7.4 变更日志
 
@@ -259,6 +268,10 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 1.3.0 | 作品新增篇幅 `lengthType`（长篇/中篇/短篇）：数据模型、创建/更新接口、新建表单、概览、卡片标签 | `lib/store.js`、`server.js`、`public/app.js`、`public/style.css` |
 | 2026-11-26 | 1.3.0 | 角色页新增关键词搜索：姓名/定位/年龄/性别/性格/背景/弧光/外貌/口头禅/秘密/备注，重绘网格保留输入焦点 | `public/app.js`、`public/style.css` |
 | 2026-11-26 | 1.3.0 | 白天/黑夜主题：CSS 变量化硬编码颜色、新增 `theme.css`、顶部切换按钮、localStorage 记忆 | `public/index.html`、`public/style.css`、`public/views.css`、`public/theme.css`、`public/app.js` |
+| 2026-11-26 | 1.4.0 | 写作升级为「分卷 + 章节」：`volumes` 数据模型、分卷 CRUD 接口、章节 `volumeId`、左侧分卷折叠与卷内新建 | `lib/store.js`、`server.js`、`public/views.js`、`public/views.css` |
+| 2026-11-26 | 1.4.0 | 章节创作 AI：新增 `chapter_continue`、`chapter_polish` 场景，写作页提供续写（追加）/扩写（替换选区或整章）/润色（替换整章） | `config/prompts.json`、`public/views.js` |
+| 2026-11-26 | 1.4.0 | 大纲导图：节点、章节分组、根节点均可点击编辑，分组可批量改章节号 | `public/views.js`、`public/views.css` |
+| 2026-11-26 | 1.4.0 | 修复写作侧栏点击大纲节点报错（残留 `state.project.timeline` 引用） | `public/views.js` |
 
 ---
 
@@ -288,6 +301,11 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] 作品可设置篇幅，新建表单、概览、项目卡片三处显示一致
 - [ ] 角色搜索能按姓名/性格/背景过滤，无匹配时有空态提示且输入框不丢焦点
 - [ ] 切换夜间模式后刷新页面仍为夜间，且写作页、导图、弹窗无白底残留
+- [ ] 写作页可新建分卷、折叠分卷、在指定卷内新建章节，章节可改所属分卷
+- [ ] 删除分卷后卷内章节回到「未分卷」且正文不丢
+- [ ] 章节正文的 AI 续写会追加到末尾，扩写/润色结果写回编辑器并立即保存
+- [ ] 大纲导图中节点、章节分组、根节点点击后都能打开对应编辑表单
+- [ ] 写作侧栏「本章大纲」点击节点能打开节点编辑，不报错
 
 ---
 
