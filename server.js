@@ -300,6 +300,129 @@ function normalizeNode(raw, project) {
 }
 
 /* ======================================================================
+ * 章节接口（正文写作）
+ * ==================================================================== */
+
+/** 统计正文字数：忽略空白字符，中文按字计 */
+function countWords(text) {
+  return String(text || '').replace(/\s/g, '').length;
+}
+
+function normalizeChapter(raw, project) {
+  const body = raw || {};
+  const maxChapter = (project.chapters || []).reduce((m, c) => Math.max(m, Number(c.chapter) || 0), 0);
+  const content = typeof body.content === 'string' ? body.content : '';
+  return {
+    id: store.genId('chap'),
+    title: body.title || `第 ${maxChapter + 1} 章`,
+    chapter: Number.isFinite(Number(body.chapter)) ? Number(body.chapter) : maxChapter + 1,
+    content,
+    summary: body.summary || '',
+    status: body.status || 'draft',
+    wordCount: countWords(content),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+app.get('/api/projects/:id/chapters', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  ok(res, [...project.chapters].sort((a, b) => (a.chapter || 0) - (b.chapter || 0)));
+});
+
+app.post('/api/projects/:id/chapters', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const chapter = normalizeChapter(req.body, project);
+  project.chapters.push(chapter);
+  store.writeProject(project);
+  ok(res, chapter);
+});
+
+app.put('/api/projects/:id/chapters/:chid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const chapter = project.chapters.find((c) => c.id === req.params.chid);
+  if (!chapter) return fail(res, 404, '章节不存在');
+  const body = req.body || {};
+  if (typeof body.title === 'string') chapter.title = body.title;
+  if (typeof body.summary === 'string') chapter.summary = body.summary;
+  if (typeof body.status === 'string') chapter.status = body.status;
+  if (typeof body.content === 'string') {
+    chapter.content = body.content;
+    chapter.wordCount = countWords(body.content);
+  }
+  if (body.chapter !== undefined && !Number.isNaN(Number(body.chapter))) {
+    chapter.chapter = Number(body.chapter);
+  }
+  chapter.updatedAt = new Date().toISOString();
+  store.writeProject(project);
+  ok(res, chapter);
+});
+
+app.delete('/api/projects/:id/chapters/:chid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  project.chapters = project.chapters.filter((c) => c.id !== req.params.chid);
+  store.writeProject(project);
+  ok(res, { id: req.params.chid });
+});
+
+/* ======================================================================
+ * 世界观条目接口
+ * ==================================================================== */
+
+const WORLD_CATEGORIES = ['地理', '势力', '历史', '规则', '物品', '其他'];
+
+function normalizeWorldEntry(raw) {
+  const body = raw || {};
+  return {
+    id: store.genId('world'),
+    name: body.name || '未命名条目',
+    category: WORLD_CATEGORIES.includes(body.category) ? body.category : '其他',
+    description: body.description || '',
+    tags: Array.isArray(body.tags) ? body.tags.filter(Boolean) : []
+  };
+}
+
+app.get('/api/projects/:id/world', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  ok(res, project.world || []);
+});
+
+app.post('/api/projects/:id/world', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const entry = normalizeWorldEntry(req.body);
+  project.world.push(entry);
+  store.writeProject(project);
+  ok(res, entry);
+});
+
+app.put('/api/projects/:id/world/:wid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const entry = project.world.find((w) => w.id === req.params.wid);
+  if (!entry) return fail(res, 404, '条目不存在');
+  const body = req.body || {};
+  if (typeof body.name === 'string') entry.name = body.name;
+  if (typeof body.description === 'string') entry.description = body.description;
+  if (WORLD_CATEGORIES.includes(body.category)) entry.category = body.category;
+  if (Array.isArray(body.tags)) entry.tags = body.tags.filter(Boolean);
+  store.writeProject(project);
+  ok(res, entry);
+});
+
+app.delete('/api/projects/:id/world/:wid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  project.world = project.world.filter((w) => w.id !== req.params.wid);
+  store.writeProject(project);
+  ok(res, { id: req.params.wid });
+});
+
+/* ======================================================================
  * AI 配置接口
  * ==================================================================== */
 

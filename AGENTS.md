@@ -34,9 +34,11 @@ novel-story-tool/
 │   ├── ai-config.example.json
 │   └── prompts.json        # 全部场景提示词模板（可改）
 ├── public/
-│   ├── index.html          # 页面骨架
-│   ├── style.css           # 样式
-│   └── app.js              # 前端逻辑（原生 JS）
+│   ├── index.html          # 页面骨架与导航
+│   ├── style.css           # 基础样式
+│   ├── views.css           # 写作 / 导图 / 世界观 / 角色详情样式
+│   ├── views.js            # 扩展视图：写作工作台、大纲导图、世界观、角色详情
+│   └── app.js              # 前端通用框架：项目、角色、关系、时间线、AI 面板
 ├── data/                   # 作品数据（git 忽略）
 ├── agents/                 # 专项子 Agent 规范
 └── AGENTS.md               # 本文件
@@ -66,6 +68,14 @@ novel-story-tool/
       "characters": ["char-a"], "location": "", "time": "",
       "foreshadowing": "", "status": "planned" }
   ],
+  "chapters": [
+    { "id": "chap-xxxx", "title": "", "chapter": 1, "content": "",
+      "summary": "", "status": "draft", "wordCount": 0, "updatedAt": "" }
+  ],
+  "world": [
+    { "id": "world-xxxx", "name": "", "category": "地理|势力|历史|规则|物品|其他",
+      "description": "", "tags": [] }
+  ],
   "notes": []
 }
 ```
@@ -74,6 +84,9 @@ novel-story-tool/
 
 - 关系两端存**角色 ID**，AI 上下文里转换成姓名，落库时再映射回 ID。
 - 时间线按 `chapter` 排序，缺省章节号自动追加到末尾。
+- `chapters` 与 `timeline` 通过 `chapter` 序号关联：写作时按当前章节号筛选本章大纲节点。
+- `wordCount` 由后端按「去除空白字符后的长度」计算，前端不自行写入。
+- 旧项目文件缺少 `chapters` / `world` 时，`readProject()` 会自动补空数组。
 - `outline.md` 是 `project.json` 的只读导出，不要手改后指望反向同步。
 
 ---
@@ -98,6 +111,12 @@ novel-story-tool/
 | POST | `/api/projects/:id/timeline` | 新增节点 |
 | POST | `/api/projects/:id/timeline/batch` | 批量新增节点 |
 | PUT/DELETE | `/api/projects/:id/timeline/:nid` | 更新/删除节点 |
+| GET | `/api/projects/:id/chapters` | 章节列表（按章节号排序） |
+| POST | `/api/projects/:id/chapters` | 新建章节 |
+| PUT/DELETE | `/api/projects/:id/chapters/:chid` | 更新/删除章节（更新时重算字数） |
+| GET | `/api/projects/:id/world` | 世界观条目列表 |
+| POST | `/api/projects/:id/world` | 新增世界观条目 |
+| PUT/DELETE | `/api/projects/:id/world/:wid` | 更新/删除世界观条目 |
 
 AI：
 
@@ -157,6 +176,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - **错误必翻译**：所有模型错误统一走 `friendlyError()`，输出中文可操作提示。
 - **不做静默覆盖**：AI 落库前必须有用户确认或显式点击保存。
 - **改动要克制**：不新增未被要求的配置项、抽象层与「未来可能用到」的字段。
+- **前端按视图分文件**：`app.js` 负责通用框架与项目/角色/关系/时间线/AI 面板；`views.js` 负责写作工作台、大纲导图、世界观、角色详情。新增视图在 `renderCurrentView` 的分发表里登记，并同步在 `index.html` 加容器。
+- **写作必须自动保存**：正文编辑采用 1 秒防抖自动保存，切换章节/视图/项目前调用 `WritingView.flush()`，不允许出现「切走即丢失」。
 
 ---
 
@@ -190,6 +211,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 部分模型会在 JSON 外包一层 ```json 代码块 | 模型习惯性使用 Markdown 包裹 | `parseAIJson` 先剥离代码块再截取首尾大括号，保证容错 |
 | 2026-11-26 | PowerShell 5 用 `Invoke-RestMethod` 传中文会变成 `????` | 默认按 Latin-1 编码 body | 本地联调接口时用 `[Text.Encoding]::UTF8.GetBytes()` 传 body；服务端本身 UTF-8 正常 |
 | 2026-11-26 | `Start-Process` 启动的 node 在命令结束后被回收 | 执行环境隔离进程 | 本地长驻服务用工具的 background 方式启动，不要依赖 Start-Process |
+| 2026-11-26 | 思维导图只显示章节分组，剧情节点全部丢失 | 分组时 `groupMap` 与 `groups` 各自 `[]`，节点推进了 map 中的数组，渲染读取的是另一个空数组 | 分组必须只创建一个对象，同时放进 `groups` 与 `groupMap`，避免引用不一致 |
+| 2026-11-26 | 写作页在中等宽度下右侧「本章大纲」消失 | 媒体查询直接 `display:none` 隐藏侧栏 | 窄屏应把侧栏改为底部一行而非隐藏，保证核心信息始终可见 |
 
 ### 7.4 变更日志
 
@@ -202,6 +225,10 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 1.0.0 | 16 个场景提示词模板 | `config/prompts.json` |
 | 2026-11-26 | 1.0.0 | 前端：项目/角色/关系图/时间线 + AI 设置面板 + AI 工具箱 + 场景化 AI 面板 | `public/*` |
 | 2026-11-26 | 1.0.0 | AGENTS.md 总控与 4 个专项子 Agent 规范 | `AGENTS.md`、`agents/*` |
+| 2026-11-26 | 1.1.0 | 新增写作工作台：章节 CRUD、正文编辑、1 秒防抖自动保存、Ctrl+S、上下章分页、阅读模式、本章大纲与出场角色侧栏 | `server.js`、`lib/store.js`、`public/views.js`、`public/views.css` |
+| 2026-11-26 | 1.1.0 | 新增大纲思维导图：作品为根、章节分组、SVG 贝塞尔连线、滚轮缩放、拖拽平移、点击节点编辑 | `public/views.js`、`public/views.css` |
+| 2026-11-26 | 1.1.0 | 新增世界观条目管理：六类分类、标签、搜索筛选、卡片 CRUD | `server.js`、`public/views.js` |
+| 2026-11-26 | 1.1.0 | 角色卡片新增详情弹窗；项目卡片与概览展示章节数与总字数 | `public/app.js`、`public/views.js` |
 
 ---
 
@@ -219,6 +246,11 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] 大纲生成能创建新项目并填充角色与节点
 - [ ] 流式输出中断时前端有错误提示，不静默失败
 - [ ] `data/` 与 `config/ai-config.json` 未进入 git 暂存区
+- [ ] 写作页编辑后 1 秒自动保存，切换章节/视图前不丢失正文
+- [ ] 写作页右侧「本章大纲」按当前章节号正确筛选节点
+- [ ] 思维导图能显示作品根节点、章节分组与全部剧情节点
+- [ ] 世界观条目增删改后卡片与 `outline.md` 同步更新
+- [ ] 旧项目文件缺少 `chapters` / `world` 字段时仍能正常打开
 
 ---
 
@@ -227,4 +259,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - 上下文是**全量拼接**：角色与节点极多的项目可能超出模型上下文，后续可加摘要或分段策略。
 - 生成历史只保留最近 100 条，且是**临时缓存**，不作为正式数据。
 - `outline.md` 为单向导出，编辑它不会回写 `project.json`。
+- 正文编辑器为**纯文本**，暂不支持富文本与 Markdown 实时渲染；阅读模式按空行分段。
+- 思维导图为**自动布局**，暂不支持拖拽调整节点位置；节点位置由章节号与节点顺序决定。
+- 章节与时间线通过 `chapter` 序号弱关联，移动章节号不会自动迁移正文。
 - 当前无多用户与鉴权，仅适合本机单用户使用。

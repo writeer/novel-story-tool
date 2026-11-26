@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>小说创作工作台</title>
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="views.css" />
 </head>
 <body>
   <!-- 顶部导航 -->
@@ -14,8 +15,11 @@
     <div class="topbar-spacer"></div>
     <nav class="nav-tabs" id="navTabs">
       <button class="nav-tab active" data-view="overview">概览</button>
+      <button class="nav-tab" data-view="mindmap">大纲</button>
+      <button class="nav-tab" data-view="writing">写作</button>
       <button class="nav-tab" data-view="characters">角色</button>
-      <button class="nav-tab" data-view="relations">关系图</button>
+      <button class="nav-tab" data-view="relations">关系</button>
+      <button class="nav-tab" data-view="world">世界观</button>
       <button class="nav-tab" data-view="timeline">时间线</button>
     </nav>
     <button class="btn" id="btnBackProjects">项目列表</button>
@@ -40,8 +44,11 @@
     <!-- 项目详情视图 -->
     <section id="viewProject" class="hidden">
       <div id="tabOverview" class="tab-panel"></div>
+      <div id="tabMindmap" class="tab-panel hidden"></div>
+      <div id="tabWriting" class="tab-panel hidden"></div>
       <div id="tabCharacters" class="tab-panel hidden"></div>
       <div id="tabRelations" class="tab-panel hidden"></div>
+      <div id="tabWorld" class="tab-panel hidden"></div>
       <div id="tabTimeline" class="tab-panel hidden"></div>
     </section>
   </main>
@@ -64,6 +71,7 @@
   <div class="toast-wrap" id="toastWrap"></div>
   <div id="modalRoot"></div>
 
+  <script src="views.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

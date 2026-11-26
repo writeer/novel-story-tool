@@ -137,6 +137,8 @@ function bindGlobalEvents() {
   $('#btnNewProject').onclick = () => openProjectForm();
   $('#btnAiSettings').onclick = openAiSettings;
   $('#btnBackProjects').onclick = () => {
+    // 写作页可能还有未保存的正文，先落盘再离开
+    if (state.view === 'writing' && window.WritingView) window.WritingView.flush();
     state.project = null;
     $('#viewProjects').classList.remove('hidden');
     $('#viewProject').classList.add('hidden');
@@ -181,7 +183,7 @@ function renderProjectList() {
       <div class="meta">${h(p.genre || '未设置题材')} · 更新于 ${formatDate(p.updatedAt)}</div>
       <p class="summary">${h(p.summary || '暂无简介')}</p>
       <div class="card-foot">
-        <span>角色 ${p.characterCount || 0} · 节点 ${p.timelineCount || 0}</span>
+        <span>角色 ${p.characterCount || 0} · ${p.chapterCount || 0} 章 · ${formatWords(p.wordCount)}</span>
         <span>打开 →</span>
       </div>
     </div>`
@@ -210,6 +212,12 @@ function formatDate(iso) {
   const d = new Date(iso);
   const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** 字数展示：超过一万转成万字，避免项目卡片过长 */
+function formatWords(n) {
+  const num = Number(n) || 0;
+  return num >= 10000 ? `${(num / 10000).toFixed(1)} 万字` : `${num} 字`;
 }
 
 /* ------------------------------ 新建项目 ------------------------------ */
@@ -260,27 +268,39 @@ async function openProject(id) {
 
 async function refreshProject() {
   if (!state.project) return;
+  // 写作页可能存在尚未落盘的正文，先保存再拉取服务端数据，避免覆盖用户输入
+  if (state.view === 'writing' && window.WritingView) await window.WritingView.flushAsync();
   state.project = await api(`/api/projects/${state.project.id}`);
   $('#topbarProject').textContent = state.project.name;
   renderCurrentView();
 }
 
 function switchView(view) {
+  // 离开写作页前先把未保存内容落盘，避免切换视图丢失正文
+  if (state.view === 'writing' && window.WritingView) window.WritingView.flush();
   state.view = view;
   $$('#navTabs .nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   renderCurrentView();
 }
 
 function renderCurrentView() {
-  ['overview', 'characters', 'relations', 'timeline'].forEach((v) => {
+  // 视图渲染函数集中在 views.js，这里只负责切换显隐与分发
+  const renderers = {
+    overview: typeof renderOverview === 'function' ? renderOverview : null,
+    mindmap: typeof renderMindmap === 'function' ? renderMindmap : null,
+    writing: typeof renderWriting === 'function' ? renderWriting : null,
+    characters: typeof renderCharacters === 'function' ? renderCharacters : null,
+    relations: typeof renderRelations === 'function' ? renderRelations : null,
+    world: typeof renderWorld === 'function' ? renderWorld : null,
+    timeline: typeof renderTimeline === 'function' ? renderTimeline : null
+  };
+  Object.keys(renderers).forEach((v) => {
     const el = $('#tab' + v.charAt(0).toUpperCase() + v.slice(1));
     if (el) el.classList.toggle('hidden', state.view !== v);
   });
   if (!state.project) return;
-  if (state.view === 'overview') renderOverview();
-  if (state.view === 'characters') renderCharacters();
-  if (state.view === 'relations') renderRelations();
-  if (state.view === 'timeline') renderTimeline();
+  const fn = renderers[state.view];
+  if (fn) fn();
 }
 
 /* ------------------------------ 概览 ------------------------------ */
@@ -323,7 +343,8 @@ function renderOverview() {
         <span>角色 <b style="color:#1f2937">${p.characters.length}</b> 个</span>
         <span>关系 <b style="color:#1f2937">${p.relations.length}</b> 条</span>
         <span>剧情节点 <b style="color:#1f2937">${p.timeline.length}</b> 个</span>
-        <span>已过大纲字数 <b style="color:#1f2937">${(p.worldview || '').length + p.timeline.reduce((s, n) => s + (n.detail || '').length, 0)}</b></span>
+        <span>章节 <b style="color:#1f2937">${(p.chapters || []).length}</b> 个</span>
+        <span>正文 <b style="color:#1f2937">${formatWords((p.chapters || []).reduce((s, c) => s + (c.wordCount || 0), 0))}</b></span>
       </div>
     </div>`;
 
@@ -384,6 +405,7 @@ function renderCharacters() {
         <div class="char-line"><b>弧光：</b>${h(truncate(c.arc, 60))}</div>
         <div class="char-actions">
           <button class="btn btn-sm btn-ai" data-ai-expand="${c.id}">AI 扩写</button>
+          <button class="btn btn-sm" data-detail="${c.id}">详情</button>
           <button class="btn btn-sm" data-edit="${c.id}">编辑</button>
           <button class="btn btn-sm btn-ghost" data-del="${c.id}">删除</button>
         </div>
@@ -421,6 +443,9 @@ function renderCharacters() {
   });
   $$('[data-ai-expand]', $('#tabCharacters')).forEach((b) => {
     b.onclick = () => aiExpandCharacter(state.project.characters.find((c) => c.id === b.dataset.aiExpand));
+  });
+  $$('[data-detail]', $('#tabCharacters')).forEach((b) => {
+    b.onclick = () => openCharacterDetail(state.project.characters.find((c) => c.id === b.dataset.detail));
   });
 }
 
