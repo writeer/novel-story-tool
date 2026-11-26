@@ -20,6 +20,17 @@
   --radius: 10px;
   --shadow: 0 6px 24px rgba(17, 24, 39, 0.08);
   --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.06);
+  /* 下面这些变量供夜间主题统一覆盖，避免直接改各处硬编码颜色 */
+  --input-bg: #ffffff;
+  --panel-soft: #fcfcfd;
+  --panel-hover: #fafafa;
+  --node-fill: #ffffff;
+  --border-accent: #bfdbfe;
+  --accent-soft: #dbeafe;
+  --danger-border: #fecaca;
+  --danger-hover: #fee2e2;
+  --mm-link: #dbe3ee;
+  --hint-bg: rgba(255, 255, 255, 0.85);
 }
 
 * { box-sizing: border-box; }
@@ -113,7 +124,7 @@ button { cursor: pointer; }
   transition: all .15s;
   white-space: nowrap;
 }
-.btn:hover { border-color: var(--text-3); background: #fafafa; }
+.btn:hover { border-color: var(--text-3); background: var(--panel-hover); }
 .btn:disabled { opacity: .55; cursor: not-allowed; }
 .btn-primary {
   background: var(--primary);
@@ -123,15 +134,15 @@ button { cursor: pointer; }
 .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
 .btn-ghost { border-color: transparent; background: transparent; color: var(--text-2); }
 .btn-ghost:hover { background: var(--bg); color: var(--text); }
-.btn-danger { color: var(--danger); border-color: #fecaca; background: var(--danger-soft); }
-.btn-danger:hover { background: #fee2e2; }
+.btn-danger { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
+.btn-danger:hover { background: var(--danger-hover); }
 .btn-sm { padding: 3px 10px; font-size: 12px; border-radius: 6px; }
 .btn-ai {
   color: var(--primary);
-  border-color: #bfdbfe;
+  border-color: var(--border-accent);
   background: var(--primary-soft);
 }
-.btn-ai:hover { background: #dbeafe; border-color: #93c5fd; }
+.btn-ai:hover { background: var(--accent-soft); border-color: var(--border-accent); }
 
 /* ---------------- 主内容区 ---------------- */
 .main {
@@ -165,7 +176,7 @@ button { cursor: pointer; }
   transition: all .15s;
   position: relative;
 }
-.project-card:hover { border-color: #bfdbfe; box-shadow: var(--shadow); transform: translateY(-1px); }
+.project-card:hover { border-color: var(--border-accent); box-shadow: var(--shadow); transform: translateY(-1px); }
 .project-card h3 { margin: 0 0 6px; font-size: 15px; }
 .project-card .meta { color: var(--text-3); font-size: 12px; }
 .project-card .summary {
@@ -226,7 +237,7 @@ button { cursor: pointer; }
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   padding: 7px 10px;
-  background: #fff;
+  background: var(--input-bg);
   outline: none;
   transition: border-color .15s, box-shadow .15s;
 }
@@ -245,6 +256,15 @@ button { cursor: pointer; }
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 14px;
 }
+/* 角色搜索栏 */
+.char-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.char-search { max-width: 320px; }
+.char-search-count { font-size: 12px; color: var(--text-3); white-space: nowrap; }
 .char-card {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -293,7 +313,7 @@ button { cursor: pointer; }
 }
 .graph-wrap svg { display: block; width: 100%; height: 460px; }
 .node-circle {
-  fill: #fff;
+  fill: var(--node-fill);
   stroke: var(--primary);
   stroke-width: 2;
   cursor: pointer;
@@ -329,7 +349,7 @@ button { cursor: pointer; }
   transition: all .15s;
   background: var(--panel);
 }
-.rel-item:hover { border-color: #bfdbfe; }
+.rel-item:hover { border-color: var(--border-accent); }
 .rel-item.active { border-color: var(--primary); background: var(--primary-soft); }
 .rel-item .pair { font-size: 13px; font-weight: 500; }
 .rel-item .type { font-size: 12px; color: var(--text-2); }
@@ -350,7 +370,7 @@ button { cursor: pointer; }
   left: -20px; top: 18px;
   width: 10px; height: 10px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--node-fill);
   border: 2px solid var(--primary);
 }
 .tl-card {
@@ -435,25 +455,25 @@ button { cursor: pointer; }
   gap: 8px;
   padding: 14px 20px;
   border-top: 1px solid var(--border);
-  background: #fcfcfd;
+  background: var(--panel-soft);
 }
 
 /* ---------------- AI 面板 ---------------- */
 .ai-presets { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .chip {
   border: 1px solid var(--border-strong);
-  background: #fff;
+  background: var(--input-bg);
   border-radius: 20px;
   padding: 3px 12px;
   font-size: 12px;
   color: var(--text-2);
 }
 .chip:hover { border-color: var(--primary); color: var(--primary); }
-.chip.active { background: var(--primary-soft); border-color: #bfdbfe; color: var(--primary); }
+.chip.active { background: var(--primary-soft); border-color: var(--border-accent); color: var(--primary); }
 .ai-output {
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #fcfcfd;
+  background: var(--panel-soft);
   padding: 12px 14px;
   min-height: 160px;
   max-height: 320px;
@@ -570,6 +590,15 @@ button { cursor: pointer; }
   background: var(--bg);
   color: var(--text-2);
   border: 1px solid var(--border);
+}
+/* 作品卡片上的篇幅标签，跟标题同一行显示 */
+.tag-length {
+  margin-left: 6px;
+  vertical-align: middle;
+  font-weight: 400;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-color: var(--border-accent);
 }
 .list-check { display: flex; flex-direction: column; gap: 8px; }
 .check-item {

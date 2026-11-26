@@ -7,6 +7,8 @@ config/ai-config.json
 # 本地作品数据：属于用户私有内容，不纳入版本管理
 data/
 
+# 注意：works/ 是导出给 Git 的章节与大纲 Markdown，不能加入忽略
+
 # 生成历史缓存
 *.log
 .DS_Store

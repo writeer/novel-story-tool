@@ -1,0 +1,72 @@
+/* ============================================================
+ * 主题：白天 / 黑夜
+ * 只覆盖 CSS 变量与少量硬编码颜色，不改动布局与结构样式。
+ * 切换逻辑见 app.js 的 applyTheme / toggleTheme。
+ * ============================================================ */
+
+html { color-scheme: light; }
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0f1115;
+  --panel: #171a21;
+  --border: #262b35;
+  --border-strong: #353b48;
+  --text: #e5e7eb;
+  --text-2: #9ca3af;
+  --text-3: #6b7280;
+  --primary: #60a5fa;
+  --primary-hover: #93c5fd;
+  --primary-soft: #1b2740;
+  --danger: #f87171;
+  --danger-soft: #2a1517;
+  --success: #4ade80;
+  --shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  --input-bg: #101318;
+  --panel-soft: #1c2027;
+  --panel-hover: #1f242c;
+  --node-fill: #171a21;
+  --border-accent: #3b82f6;
+  --accent-soft: #1e3a5f;
+  --danger-border: #7f1d1d;
+  --danger-hover: #3f1d1d;
+  --mm-link: #2f3744;
+  --hint-bg: rgba(23, 26, 33, 0.85);
+}
+
+/* 主色在夜间偏亮，按钮底色单独压深，保证白字对比度 */
+html[data-theme="dark"] .btn-primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #fff;
+}
+html[data-theme="dark"] .btn-primary:hover {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+}
+html[data-theme="dark"] .mm-root rect { fill: #2563eb; }
+
+/* 输入框聚焦光圈在深色底上需要更亮 */
+html[data-theme="dark"] .input:focus,
+html[data-theme="dark"] .textarea:focus,
+html[data-theme="dark"] .select:focus {
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.2);
+}
+
+/* 遮罩层在夜间加深，突出弹窗 */
+html[data-theme="dark"] .modal-mask { background: rgba(0, 0, 0, 0.62); }
+
+/* 提示条默认深色底，夜间改为浅色底反色显示 */
+html[data-theme="dark"] .toast { background: #e5e7eb; color: #111827; }
+html[data-theme="dark"] .toast.error { background: #b91c1c; color: #fff; }
+html[data-theme="dark"] .toast.success { background: #15803d; color: #fff; }
+
+/* 伏笔提示块原本是浅黄底，夜间换成深棕底 + 亮黄字 */
+html[data-theme="dark"] .tl-foreshadow {
+  background: #2a2413;
+  border-left-color: #b45309;
+  color: #fbbf24;
+}

@@ -6,6 +6,17 @@
   <title>小说创作工作台</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="views.css" />
+  <link rel="stylesheet" href="theme.css" />
+  <script>
+    // 先于样式渲染应用主题，避免夜间模式打开时先闪一下白屏
+    (function () {
+      try {
+        if (localStorage.getItem('theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
   <!-- 顶部导航 -->
@@ -22,6 +33,7 @@
       <button class="nav-tab" data-view="world">世界观</button>
     </nav>
     <button class="btn" id="btnBackProjects">项目列表</button>
+    <button class="btn" id="btnTheme" title="切换白天 / 黑夜模式">夜间模式</button>
     <button class="btn" id="btnAiSettings">AI 设置</button>
   </header>
 

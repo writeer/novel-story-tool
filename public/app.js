@@ -8,6 +8,26 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+/** 作品篇幅：值 → 中文标签，与后端 store.js 保持一致 */
+const LENGTH_LABELS = { long: '长篇', medium: '中篇', short: '短篇' };
+const LENGTH_OPTIONS = [
+  ['long', '长篇'],
+  ['medium', '中篇'],
+  ['short', '短篇']
+];
+
+function lengthLabel(type) {
+  return LENGTH_LABELS[type] || LENGTH_LABELS.long;
+}
+
+/** 生成篇幅下拉框，selected 为当前值 */
+function lengthSelectHtml(id, selected) {
+  const current = LENGTH_LABELS[selected] ? selected : 'long';
+  return `<select class="select" id="${id}">
+    ${LENGTH_OPTIONS.map(([v, label]) => `<option value="${v}" ${v === current ? 'selected' : ''}>${label}</option>`).join('')}
+  </select>`;
+}
+
 /** HTML 转义，防止用户内容破坏结构 */
 function h(v) {
   return String(v == null ? '' : v)
@@ -89,6 +109,7 @@ const state = {
   project: null,
   view: 'overview',
   selectedRelationId: null,
+  charQuery: '',
   aiConfig: { ready: false, enabled: false, hasApiKey: false },
   streamEnabled: true
 };
@@ -103,9 +124,40 @@ const VIEW_TITLES = {
 /* ------------------------------ 初始化 ------------------------------ */
 
 async function init() {
+  initTheme();
   bindGlobalEvents();
   await loadAiConfig();
   await loadProjects();
+}
+
+/* ------------------------------ 主题 ------------------------------ */
+
+/** 应用主题：同步 html[data-theme] 与按钮文案，并记住用户选择 */
+function applyTheme(theme) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  const btn = $('#btnTheme');
+  if (btn) btn.textContent = next === 'dark' ? '日间模式' : '夜间模式';
+  try {
+    localStorage.setItem('theme', next);
+  } catch (e) {
+    // 隐私模式下 localStorage 不可用，忽略即可
+  }
+}
+
+/** 启动时读取上次的主题，默认白天 */
+function initTheme() {
+  let saved = 'light';
+  try {
+    saved = localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
+  } catch (e) {
+    saved = 'light';
+  }
+  applyTheme(saved);
+}
+
+function toggleTheme() {
+  applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
 }
 
 async function loadAiConfig() {
@@ -135,6 +187,7 @@ async function loadProjects() {
 
 function bindGlobalEvents() {
   $('#btnNewProject').onclick = () => openProjectForm();
+  $('#btnTheme').onclick = toggleTheme;
   $('#btnAiSettings').onclick = openAiSettings;
   $('#btnBackProjects').onclick = () => {
     // 写作页可能还有未保存的正文，先落盘再离开
@@ -179,7 +232,7 @@ function renderProjectList() {
       (p) => `
     <div class="project-card" data-id="${p.id}">
       <button class="btn btn-sm btn-danger del" data-del="${p.id}">删除</button>
-      <h3>${h(p.name)}</h3>
+      <h3>${h(p.name)} <span class="tag tag-length">${h(lengthLabel(p.lengthType))}</span></h3>
       <div class="meta">${h(p.genre || '未设置题材')} · 更新于 ${formatDate(p.updatedAt)}</div>
       <p class="summary">${h(p.summary || '暂无简介')}</p>
       <div class="card-foot">
@@ -283,8 +336,9 @@ function openProjectForm() {
       <div class="field"><label>一句话梗概</label><textarea class="textarea" id="pSummary" style="min-height:70px" placeholder="例如：落魄剑客为复仇重返京城，却发现仇人是自己的血亲"></textarea></div>
       <div class="form-row">
         <div class="field"><label>题材</label><input class="input" id="pGenre" placeholder="玄幻 / 都市 / 悬疑…" /></div>
-        <div class="field"><label>核心 CP</label><input class="input" id="pCouple" placeholder="例如：沈砚 × 苏晚" /></div>
-      </div>`,
+        <div class="field"><label>作品篇幅</label>${lengthSelectHtml('pLength', 'long')}</div>
+      </div>
+      <div class="field"><label>核心 CP</label><input class="input" id="pCouple" placeholder="例如：沈砚 × 苏晚" /></div>`,
     footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="pCreate">创建</button>`
   });
   $('#pCreate', root).onclick = async () => {
@@ -295,7 +349,8 @@ function openProjectForm() {
         name,
         summary: $('#pSummary', root).value.trim(),
         genre: $('#pGenre', root).value.trim(),
-        coreCouple: $('#pCouple', root).value.trim()
+        coreCouple: $('#pCouple', root).value.trim(),
+        lengthType: $('#pLength', root).value
       });
       close();
       toast('作品已创建', 'success');
@@ -312,6 +367,8 @@ function openProjectForm() {
 async function openProject(id) {
   state.project = await api(`/api/projects/${id}`);
   state.selectedRelationId = null;
+  // 角色搜索是项目内的临时状态，切换项目时清空
+  state.charQuery = '';
   state.view = 'overview';
   $('#viewProjects').classList.add('hidden');
   $('#viewProject').classList.remove('hidden');
@@ -379,7 +436,10 @@ function renderOverview() {
         <div class="field"><label>作品名</label><input class="input" id="ovName" value="${h(p.name)}" /></div>
         <div class="field"><label>题材</label><input class="input" id="ovGenre" value="${h(p.genre)}" /></div>
       </div>
-      <div class="field"><label>核心 CP</label><input class="input" id="ovCouple" value="${h(p.coreCouple)}" /></div>
+      <div class="form-row">
+        <div class="field"><label>作品篇幅</label>${lengthSelectHtml('ovLength', p.lengthType)}</div>
+        <div class="field"><label>核心 CP</label><input class="input" id="ovCouple" value="${h(p.coreCouple)}" /></div>
+      </div>
       <div class="field"><label>一句话梗概</label><textarea class="textarea" id="ovSummary" style="min-height:70px">${h(p.summary)}</textarea></div>
     </div>
 
@@ -407,6 +467,7 @@ function renderOverview() {
       await api(`/api/projects/${p.id}`, 'PUT', {
         name: $('#ovName').value.trim() || p.name,
         genre: $('#ovGenre').value.trim(),
+        lengthType: $('#ovLength').value,
         coreCouple: $('#ovCouple').value.trim(),
         summary: $('#ovSummary').value.trim(),
         worldview: $('#ovWorldviewText').value
@@ -442,10 +503,81 @@ function renderOverview() {
 
 function renderCharacters() {
   const p = state.project;
-  const cards = p.characters.length
-    ? p.characters
-        .map(
-          (c) => `
+  $('#tabCharacters').innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">角色档案</h1>
+        <p class="page-sub">AI 可补全人设、设计反差、批量生成配角团</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-ai" id="charBatch">AI 生成配角团</button>
+        <button class="btn btn-primary" id="charAdd">新增角色</button>
+      </div>
+    </div>
+    <div class="char-toolbar">
+      <input class="input char-search" id="charSearch" placeholder="搜索姓名、定位、性格、背景、弧光…" value="${h(state.charQuery)}" />
+      <span class="char-search-count" id="charSearchCount"></span>
+    </div>
+    <div class="char-grid" id="charGrid"></div>`;
+
+  const grid = $('#charGrid');
+
+  // 搜索时只重绘网格，输入框不重新生成，避免丢失焦点与光标位置
+  const paint = () => {
+    const list = filterCharacters(state.charQuery);
+    grid.innerHTML = characterCardsHtml(list);
+    $('#charSearchCount').textContent = state.charQuery.trim()
+      ? `匹配 ${list.length} / ${p.characters.length} 个`
+      : `共 ${p.characters.length} 个角色`;
+    bindCharacterCardEvents(grid);
+    updateAiVisibility();
+  };
+
+  $('#charSearch').oninput = (e) => {
+    state.charQuery = e.target.value;
+    paint();
+  };
+  $('#charAdd').onclick = () => openCharacterForm();
+  $('#charBatch').onclick = () => aiBatchCharacters();
+  paint();
+}
+
+/** 角色搜索：姓名、定位、年龄、性别、性格、背景、弧光、外貌、口头禅、秘密、备注都参与匹配 */
+function filterCharacters(query) {
+  const q = String(query || '').trim().toLowerCase();
+  const all = state.project.characters;
+  if (!q) return all;
+  return all.filter((c) => {
+    const hay = [
+      c.name,
+      c.role,
+      c.age,
+      c.gender,
+      c.personality,
+      c.background,
+      c.arc,
+      c.appearance,
+      Array.isArray(c.quotes) ? c.quotes.join(' ') : '',
+      c.secrets,
+      c.notes
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function characterCardsHtml(list) {
+  if (!state.project.characters.length) {
+    return `<div class="empty" style="grid-column:1/-1">还没有角色，先添加一个主角吧</div>`;
+  }
+  if (!list.length) {
+    return `<div class="empty" style="grid-column:1/-1">没有匹配的角色，换个关键词试试</div>`;
+  }
+  return list
+    .map(
+      (c) => `
       <div class="char-card">
         <div class="char-head">
           <div class="avatar">${h((c.name || '?').slice(0, 1))}</div>
@@ -464,30 +596,16 @@ function renderCharacters() {
           <button class="btn btn-sm btn-ghost" data-del="${c.id}">删除</button>
         </div>
       </div>`
-        )
-        .join('')
-    : `<div class="empty" style="grid-column:1/-1">还没有角色，先添加一个主角吧</div>`;
+    )
+    .join('');
+}
 
-  $('#tabCharacters').innerHTML = `
-    <div class="page-head">
-      <div>
-        <h1 class="page-title">角色档案</h1>
-        <p class="page-sub">AI 可补全人设、设计反差、批量生成配角团</p>
-      </div>
-      <div class="page-actions">
-        <button class="btn btn-ai" id="charBatch">AI 生成配角团</button>
-        <button class="btn btn-primary" id="charAdd">新增角色</button>
-      </div>
-    </div>
-    <div class="char-grid">${cards}</div>`;
-
-  $('#charAdd').onclick = () => openCharacterForm();
-  $('#charBatch').onclick = () => aiBatchCharacters();
-
-  $$('[data-edit]', $('#tabCharacters')).forEach((b) => {
+/** 卡片按钮事件：每次重绘网格后都要重新绑定 */
+function bindCharacterCardEvents(root) {
+  $$('[data-edit]', root).forEach((b) => {
     b.onclick = () => openCharacterForm(state.project.characters.find((c) => c.id === b.dataset.edit));
   });
-  $$('[data-del]', $('#tabCharacters')).forEach((b) => {
+  $$('[data-del]', root).forEach((b) => {
     b.onclick = async () => {
       if (!(await confirmDialog('删除该角色会同时删除与之相关的所有关系。确定删除？'))) return;
       await api(`/api/projects/${state.project.id}/characters/${b.dataset.del}`, 'DELETE');
@@ -495,10 +613,10 @@ function renderCharacters() {
       refreshProject();
     };
   });
-  $$('[data-ai-expand]', $('#tabCharacters')).forEach((b) => {
+  $$('[data-ai-expand]', root).forEach((b) => {
     b.onclick = () => aiExpandCharacter(state.project.characters.find((c) => c.id === b.dataset.aiExpand));
   });
-  $$('[data-detail]', $('#tabCharacters')).forEach((b) => {
+  $$('[data-detail]', root).forEach((b) => {
     b.onclick = () => openCharacterDetail(state.project.characters.find((c) => c.id === b.dataset.detail));
   });
 }

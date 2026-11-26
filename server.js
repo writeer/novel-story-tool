@@ -40,13 +40,17 @@ app.get('/api/projects', (req, res) => ok(res, store.listProjects()));
 
 // 新建项目
 app.post('/api/projects', (req, res) => {
-  const { name, summary, genre, coreCouple } = req.body || {};
+  const { name, summary, genre, coreCouple, lengthType } = req.body || {};
   if (!name || !String(name).trim()) return fail(res, 400, '作品名不能为空');
+  if (lengthType !== undefined && !store.LENGTH_TYPES.includes(lengthType)) {
+    return fail(res, 400, '作品篇幅只能是长篇、中篇或短篇');
+  }
   const project = store.createEmptyProject({
     name: String(name).trim(),
     summary: summary || '',
     genre: genre || '',
-    coreCouple: coreCouple || ''
+    coreCouple: coreCouple || '',
+    lengthType: lengthType || 'long'
   });
   store.writeProject(project);
   ok(res, project);
@@ -59,7 +63,7 @@ app.get('/api/projects/:id', (req, res) => {
   ok(res, project);
 });
 
-// 更新项目基础信息（名称、简介、题材、核心CP、世界观）
+// 更新项目基础信息（名称、简介、题材、核心CP、篇幅、世界观）
 app.put('/api/projects/:id', (req, res) => {
   const project = store.readProject(req.params.id);
   if (!project) return fail(res, 404, '项目不存在');
@@ -67,6 +71,12 @@ app.put('/api/projects/:id', (req, res) => {
   fields.forEach((f) => {
     if (typeof req.body[f] === 'string') project[f] = req.body[f];
   });
+  if (req.body.lengthType !== undefined) {
+    if (!store.LENGTH_TYPES.includes(req.body.lengthType)) {
+      return fail(res, 400, '作品篇幅只能是长篇、中篇或短篇');
+    }
+    project.lengthType = req.body.lengthType;
+  }
   store.writeProject(project);
   ok(res, project);
 });

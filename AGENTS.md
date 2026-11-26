@@ -35,11 +35,13 @@ novel-story-tool/
 │   └── prompts.json        # 全部场景提示词模板（可改）
 ├── public/
 │   ├── index.html          # 页面骨架与导航
-│   ├── style.css           # 基础样式
+│   ├── style.css           # 基础样式与全部颜色变量
 │   ├── views.css           # 写作 / 导图 / 世界观 / 角色详情样式
+│   ├── theme.css           # 白天 / 黑夜主题变量覆盖
 │   ├── views.js            # 扩展视图：写作工作台、多本大纲（列表/导图）、世界观、角色详情
 │   └── app.js              # 前端通用框架：项目、角色、关系、AI 面板、大纲辅助函数
-├── data/                   # 作品数据（git 忽略）
+├── data/                   # 运行时作品数据（git 忽略）
+├── works/                  # 章节与大纲的 Markdown 导出（需提交仓库，不忽略）
 ├── agents/                 # 专项子 Agent 规范
 └── AGENTS.md               # 本文件
 ```
@@ -53,7 +55,8 @@ novel-story-tool/
 ```json
 {
   "id": "proj-xxxx",
-  "name": "", "summary": "", "genre": "", "coreCouple": "", "worldview": "",
+  "name": "", "summary": "", "genre": "", "coreCouple": "",
+  "lengthType": "long|medium|short", "worldview": "",
   "characters": [
     { "id": "char-xxxx", "name": "", "role": "", "age": "", "gender": "",
       "personality": "", "background": "", "arc": "", "appearance": "",
@@ -94,6 +97,8 @@ novel-story-tool/
 - 旧项目文件缺少 `chapters` / `world` / `outlines` 时，`readProject()` 会自动补齐；旧 `timeline` 会一次性迁移为第一本 `plot` 大纲并删除旧字段。
 - 项目至少保留一本大纲，删除最后一本会被后端拒绝。
 - `outline.md` 是 `project.json` 的只读导出，按大纲逐本输出；手改它不会反向同步。
+- `lengthType` 取 `long|medium|short`（长篇 / 中篇 / 短篇），旧项目读取时按 `long` 处理；索引与详情都会带上该字段。
+- `works/<作品名>/` 是面向 Git 的导出副本：`outline.md` + `chapters/NNN-标题.md`，每次 `writeProject()` 同步；作品改名或删除时清理旧目录。`data/` 始终是唯一数据源。
 
 ---
 
@@ -104,9 +109,9 @@ novel-story-tool/
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/projects` | 项目列表 |
-| POST | `/api/projects` | 新建项目 |
+| POST | `/api/projects` | 新建项目（含篇幅 `lengthType`） |
 | GET | `/api/projects/:id` | 项目详情 |
-| PUT | `/api/projects/:id` | 更新名称/简介/题材/CP/世界观 |
+| PUT | `/api/projects/:id` | 更新名称/简介/题材/CP/篇幅/世界观 |
 | DELETE | `/api/projects/:id` | 删除项目 |
 | POST | `/api/projects/:id/characters` | 新增角色 |
 | POST | `/api/projects/:id/characters/batch` | 批量新增角色 |
@@ -188,6 +193,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - **前端按视图分文件**：`app.js` 负责通用框架与项目/角色/关系/AI 面板；`views.js` 负责写作工作台、多本大纲（列表 + 导图）、世界观、角色详情。新增视图在 `renderCurrentView` 的分发表里登记，并同步在 `index.html` 加容器。
 - **大纲节点统一走大纲接口**：新增/更新/删除节点必须带 `outlineId`，禁止再写入已废弃的 `timeline` 字段；AI 落库统一使用 `addOutlineNodes()` 与 `updateOutlineNode()`。
 - **写作必须自动保存**：正文编辑采用 1 秒防抖自动保存，切换章节/视图/项目前调用 `WritingView.flush()`，不允许出现「切走即丢失」。
+- **主题必须走变量**：颜色一律使用 `style.css` 的 CSS 变量；夜间覆盖只写在 `public/theme.css` 的 `html[data-theme="dark"]` 里，禁止在组件样式中硬编码只在浅色下成立的颜色。
+- **works 导出必须幂等**：写文件统一走 `writeIfChanged()` 比较内容；章节文件名按「章节号 + 标题」生成，删除/改名章节或作品时要同步清理旧文件。
 
 ---
 
@@ -225,6 +232,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 写作页在中等宽度下右侧「本章大纲」消失 | 媒体查询直接 `display:none` 隐藏侧栏 | 窄屏应把侧栏改为底部一行而非隐藏，保证核心信息始终可见 |
 | 2026-11-26 | 多本大纲改造后，旧 `timeline` 数据在界面上不可见 | 数据结构从单一 timeline 改为 outlines 数组 | 读取时做一次性迁移：旧 timeline 转入第一本 `plot` 大纲并写回、删除旧字段；迁移必须幂等且落盘 |
 | 2026-11-26 | 渲染后才生成的 AI 按钮在未配置时仍然显示 | `updateAiVisibility()` 只在启动时执行一次 | 每次 `renderCurrentView()` 结束后都要重新应用 AI 可见性 |
+| 2026-11-26 | 自动化浏览器中「夜间模式刷新后丢失」，但本地 Chrome 复测正常 | 自动化浏览器每次导航使用隔离的临时存储上下文，localStorage 不跨导航保留 | 验证 localStorage 相关功能必须用持久化 profile（如带 `--user-data-dir` 的 CDP 会话），不能仅凭临时上下文的测试结论判定失败 |
 
 ### 7.4 变更日志
 
@@ -247,6 +255,10 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 1.2.0 | AI 落库目标从 timeline 改为大纲节点；旧 timeline 数据自动迁移 | `public/app.js`、`lib/store.js` |
 | 2026-11-26 | 1.2.0 | 关系图增强：节点点击查看角色详情、关系列表支持删除 | `public/app.js`、`public/views.css` |
 | 2026-11-26 | 1.2.0 | 写作侧栏「本章大纲」改读剧情大纲节点 | `public/views.js` |
+| 2026-11-26 | 1.3.0 | 章节与大纲导出到 `works/<作品名>/`：章节独立 Markdown，随保存自动增量更新，改名/删除时清理旧文件 | `lib/store.js` |
+| 2026-11-26 | 1.3.0 | 作品新增篇幅 `lengthType`（长篇/中篇/短篇）：数据模型、创建/更新接口、新建表单、概览、卡片标签 | `lib/store.js`、`server.js`、`public/app.js`、`public/style.css` |
+| 2026-11-26 | 1.3.0 | 角色页新增关键词搜索：姓名/定位/年龄/性别/性格/背景/弧光/外貌/口头禅/秘密/备注，重绘网格保留输入焦点 | `public/app.js`、`public/style.css` |
+| 2026-11-26 | 1.3.0 | 白天/黑夜主题：CSS 变量化硬编码颜色、新增 `theme.css`、顶部切换按钮、localStorage 记忆 | `public/index.html`、`public/style.css`、`public/views.css`、`public/theme.css`、`public/app.js` |
 
 ---
 
@@ -272,6 +284,10 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] 旧 `timeline` 项目首次打开能自动迁移为剧情大纲，且不重复迁移
 - [ ] 多本大纲可分别新建、进入、退出、导图切换，退出后回到列表
 - [ ] 删除最后一本大纲时后端拒绝并返回中文提示
+- [ ] 保存章节后 `works/<作品名>/chapters/NNN-标题.md` 自动出现，改名/删除章节后旧文件被清理
+- [ ] 作品可设置篇幅，新建表单、概览、项目卡片三处显示一致
+- [ ] 角色搜索能按姓名/性格/背景过滤，无匹配时有空态提示且输入框不丢焦点
+- [ ] 切换夜间模式后刷新页面仍为夜间，且写作页、导图、弹窗无白底残留
 
 ---
 
@@ -285,4 +301,6 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - 大纲节点的「章节号」在人物大纲/小传中用作**序号**，不做语义区分。
 - 章节与剧情大纲通过 `chapter` 序号弱关联，移动章节号不会自动迁移正文。
 - 旧的 `renderLegacyTimeline` / `renderLegacyMindmap` 视图代码保留但不再挂载导航，后续清理时需一并删除对应 AI 入口。
+- `works/` 是单向导出副本，手改其中的 Markdown 不会回写 `data/`；章节正文仍以 `project.json` 为准。
+- 主题偏好保存在浏览器 localStorage，换浏览器或清缓存后回到默认白天模式。
 - 当前无多用户与鉴权，仅适合本机单用户使用。
