@@ -110,6 +110,8 @@ const state = {
   view: 'overview',
   selectedRelationId: null,
   charQuery: '',
+  // 从教程页返回时要恢复的项目 ID
+  guideReturn: null,
   aiConfig: { ready: false, enabled: false, hasApiKey: false },
   streamEnabled: true
 };
@@ -187,12 +189,16 @@ async function loadProjects() {
 
 function bindGlobalEvents() {
   $('#btnNewProject').onclick = () => openProjectForm();
+  $('#btnGuide').onclick = openGuide;
   $('#btnTheme').onclick = toggleTheme;
   $('#btnAiSettings').onclick = openAiSettings;
   $('#btnBackProjects').onclick = () => {
     // 写作页可能还有未保存的正文，先落盘再离开
     if (state.view === 'writing' && window.WritingView) window.WritingView.flush();
     state.project = null;
+    state.guideReturn = null;
+    $('#viewGuide').classList.add('hidden');
+    $('#navTabs').classList.remove('hidden');
     $('#viewProjects').classList.remove('hidden');
     $('#viewProject').classList.add('hidden');
     $('#topbarProject').textContent = '';
@@ -224,7 +230,9 @@ function renderProjectList() {
     grid.innerHTML = `<div class="empty" style="grid-column:1/-1">
       还没有作品，点击右上角「新建作品」开始<br/>
       <span style="font-size:12px">也可以直接用 AI 生成整体大纲，一键创建新项目</span>
+      <div style="margin-top:14px"><button class="btn btn-sm" id="emptyGuide">查看使用教程与示例模板</button></div>
     </div>`;
+    $('#emptyGuide').onclick = openGuide;
     return;
   }
   grid.innerHTML = state.projects
