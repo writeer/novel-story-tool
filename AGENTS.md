@@ -26,6 +26,7 @@
 novel-story-tool/
 ├── package.json            # express + axios
 ├── server.js               # 后端主程序：基础 API + AI 路由
+├── 启动小说工具.ps1        # 双击快捷方式的入口：启服务 + 开浏览器（桌面快捷方式指向它）
 ├── lib/
 │   ├── store.js            # 本地 JSON 存储层（项目 / 角色 / 关系 / 大纲 / 章节 / 世界观 / 历史）
 │   └── ai.js               # AI 底层：配置读写、callAI、流式、错误翻译、JSON 解析
@@ -270,6 +271,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 识图请求返回 400「invalid image / could not be decoded」 | 测试用的 1×1 像素 PNG 尺寸过小，模型侧解码拒绝 | 验证视觉能力要用真实尺寸图片（几百像素以上），1×1 占位图不能作为失败依据 |
 | 2026-11-26 | AI 助手切换标签后控制台报 `Cannot set properties of null` | 流式请求结束时用户已切到另一个标签，`renderXxxTab` 重建了抽屉 DOM，旧节点引用失效 | 所有异步 `finally` 里对 DOM 的写操作都要先取元素再判空，不能缓存跨渲染的节点引用 |
 | 2026-11-26 | 页面提示英文 `Failed to fetch`，用户不知道发生了什么 | 后台 node 进程已退出，浏览器 `fetch` 抛的是网络层 TypeError，未经过 `api()` 的 JSON 错误处理 | `fetch` 调用必须包 try/catch 并经 `friendlyFetchError()` 翻译为中文提示；本地服务需在用户自己的终端 `npm start` 常驻 |
+| 2026-11-26 | 生成整体大纲时报「AI 返回的内容不是合法 JSON」，原文停在半截 `"background":"陆景` | 输出达到 `max_tokens`（当时 2048）被截断，JSON 天然不完整 | 必须读取 `finish_reason === 'length'` 判断截断，而不是只看解析异常；长输出场景首轮放宽上限，截断再自动重试一次 |
 
 ### 7.4 变更日志
 
@@ -306,6 +308,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 1.6.0 | AI 支持图像输入：`options.images` 走多模态消息；新增 `map_analyze` 场景识图分析势力并可一键落库 | `lib/ai.js`、`server.js`、`config/prompts.json`、`public/views.js` |
 | 2026-11-26 | 1.6.0 | 新增 AI 助手抽屉：剧情问答（纯文本流式）与剧情修改（结果可写回章节正文） | `public/assistant.js`、`public/index.html`、`public/views.css`、`public/app.js` |
 | 2026-11-26 | 1.6.1 | 网络异常中文化：`fetch` 失败统一经 `friendlyFetchError()` 提示后端未启动，不再直接显示英文 `Failed to fetch` | `public/app.js` |
+| 2026-11-26 | 1.6.2 | 修复长 JSON 输出被截断导致「不是合法 JSON」：默认上限提到 8192，长输出场景强制放宽，检测到 `finish_reason=length` 时自动加长重试一次并给出中文说明 | `lib/ai.js`、`server.js`、`public/app.js`、`config/ai-config.example.json` |
+| 2026-11-26 | 1.6.2 | 新增桌面启动方式：`启动小说工具.ps1` 检测端口 → 启动服务 → 打开浏览器，桌面快捷方式指向该脚本 | `启动小说工具.ps1` |
 
 ---
 

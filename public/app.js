@@ -1578,7 +1578,8 @@ async function openAiSettings() {
         </div>
         <div class="field">
           <label>最大输出 Token</label>
-          <input class="input" id="aiMaxTokens" type="number" value="${cfg.max_tokens || 2048}" />
+          <input class="input" id="aiMaxTokens" type="number" min="256" max="16000" value="${cfg.max_tokens || 8192}" />
+          <div class="hint">建议 8192；生成整体大纲等长内容时若被截断，程序会自动加长重试一次</div>
         </div>
       </div>
 
@@ -1602,7 +1603,7 @@ async function openAiSettings() {
       base_url: $('#aiBaseUrl', root).value.trim(),
       model_name: $('#aiModel', root).value.trim(),
       temperature: Number($('#aiTemp', root).value),
-      max_tokens: Number($('#aiMaxTokens', root).value) || 2048
+      max_tokens: Number($('#aiMaxTokens', root).value) || 8192
     };
     const key = $('#aiKey', root).value.trim();
     if (key) body.api_key = key;
@@ -1744,33 +1745,53 @@ function openAIPanel(opts) {
     if (saveBtn) saveBtn.disabled = true;
 
     try {
+      // 统一渲染入口，流式与非流式结果走同一套展示逻辑
+      const renderData = (data) => {
+        rawText = data.raw || '';
+        parsed = data.parsed || null;
+        contentText = (parsed && parsed.content) || rawText;
+        $('#aiResult', root).value = contentText;
+        $('#aiJson', root).value = parsed ? JSON.stringify(parsed, null, 2) : '';
+        $('#aiError', root).textContent = data.parseError || '';
+        if (data.usage && data.inputTokensEstimate) {
+          $('#aiToken', root).textContent = `输入约 ${data.inputTokensEstimate} tokens · 输出 ${data.usage.completion_tokens || '?'} tokens`;
+        }
+      };
+
+      let data;
       if (state.streamEnabled) {
-        const data = await streamGenerate(scene, input, context, (delta) => {
+        data = await streamGenerate(scene, input, context, (delta) => {
           const ta = $('#aiResult', root);
           ta.value += delta;
           ta.scrollTop = ta.scrollHeight;
         });
-        rawText = data.raw || '';
-        parsed = data.parsed || null;
-        contentText = (parsed && parsed.content) || rawText;
-        $('#aiResult', root).value = contentText;
-        if (parsed) $('#aiJson', root).value = JSON.stringify(parsed, null, 2);
-        if (data.parseError) $('#aiError', root).textContent = data.parseError;
       } else {
-        const data = await api('/api/ai/generate', 'POST', { scene, input, context });
-        rawText = data.raw || '';
-        parsed = data.parsed || null;
-        contentText = (parsed && parsed.content) || rawText;
-        $('#aiResult', root).value = contentText;
-        if (parsed) $('#aiJson', root).value = JSON.stringify(parsed, null, 2);
-        if (data.parseError) $('#aiError', root).textContent = data.parseError;
-        if (data.usage) {
-          $('#aiToken', root).textContent = `输入约 ${data.inputTokensEstimate} tokens · 输出 ${data.usage.completion_tokens || '?'} tokens`;
+        data = await api('/api/ai/generate', 'POST', { scene, input, context });
+      }
+
+      // 输出被 max_tokens 截断时 JSON 一定不完整，自动放宽上限重跑一次
+      if (!data.parsed && data.truncated) {
+        toast('AI 输出被截断，正在用更大输出上限重试…');
+        try {
+          const retry = await api('/api/ai/generate', 'POST', {
+            scene,
+            input,
+            context,
+            options: { maxTokens: 16000 }
+          });
+          if (retry.parsed || String(retry.raw || '').length > String(data.raw || '').length) data = retry;
+        } catch (e) {
+          // 重试失败就保留第一次结果，错误信息已在原结果里
         }
       }
+
+      renderData(data);
       if (parsed) {
         $('#aiMeta', root).textContent = `模型输出已解析 · 场景：${scene}`;
         if (saveBtn) saveBtn.disabled = false;
+      } else if (data.truncated) {
+        $('#aiMeta', root).textContent = '输出被截断且未能解析为 JSON，已保留原文';
+        if (saveBtn && optionalSave) saveBtn.disabled = false;
       } else {
         $('#aiMeta', root).textContent = '未能解析为结构化 JSON，你仍可直接编辑文本';
         if (saveBtn && optionalSave) saveBtn.disabled = false;

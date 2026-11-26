@@ -759,6 +759,36 @@ function recordHistory(scene, model, raw, usage) {
   }
 }
 
+/** 长输出场景：结构化 JSON 体积大，默认上限极易截断，首轮就放宽 */
+const HEAVY_SCENES = new Set([
+  'outline_generate',
+  'fragment_sort',
+  'character_batch',
+  'map_analyze',
+  'worldview_expand',
+  'outline_polish',
+  'chapter_expand',
+  'plot_revise'
+]);
+const HEAVY_MAX_TOKENS = 8192;
+const ABSOLUTE_MAX_TOKENS = 16000;
+
+/** 合并调用参数：长场景强制不低于 8192，其余沿用配置或前端传值 */
+function buildAiOptions(scene, rawOptions) {
+  const opts = { ...(rawOptions || {}) };
+  const base = Number(opts.maxTokens) || 0;
+  if (HEAVY_SCENES.has(scene) && base < HEAVY_MAX_TOKENS) opts.maxTokens = HEAVY_MAX_TOKENS;
+  return opts;
+}
+
+/** 解析失败时的统一提示；截断要单独说明，否则用户只会看到「不是合法 JSON」 */
+function describeParseError(err, truncated) {
+  if (truncated) {
+    return 'AI 输出被截断（已达到最大输出 tokens 上限），JSON 不完整。已保留原文，可在「AI 设置 → 最大输出 tokens」调大后重试。';
+  }
+  return err.message;
+}
+
 // 非流式生成
 app.post('/api/ai/generate', async (req, res) => {
   const { scene, input, context, options } = req.body || {};
@@ -780,22 +810,53 @@ app.post('/api/ai/generate', async (req, res) => {
 
   const userMessage = buildUserMessage(scene, input, context);
   const estimate = ai.estimateTokens(systemPrompt + userMessage);
+  const callOptions = buildAiOptions(scene, options);
 
   try {
-    const result = await ai.callAI(systemPrompt, userMessage, options || {});
+    let result = await ai.callAI(systemPrompt, userMessage, callOptions);
     let parsed = null;
     let parseError = '';
-    try {
-      parsed = ai.parseAIJson(result.text);
-    } catch (err) {
-      parseError = err.message;
+    let retried = false;
+    const tryParse = () => {
+      try {
+        parsed = ai.parseAIJson(result.text);
+        parseError = '';
+      } catch (err) {
+        parseError = describeParseError(err, result.finishReason === 'length');
+      }
+    };
+    tryParse();
+
+    // 被 max_tokens 截断时自动加长一次重试，避免用户只拿到半截 JSON
+    if (!parsed && result.finishReason === 'length') {
+      const bigger = Math.min(
+        ABSOLUTE_MAX_TOKENS,
+        Math.max(HEAVY_MAX_TOKENS, (Number(callOptions.maxTokens) || 2048) * 2)
+      );
+      try {
+        const second = await ai.callAI(systemPrompt, userMessage, { ...callOptions, maxTokens: bigger });
+        const backup = result;
+        result = second;
+        tryParse();
+        retried = true;
+        // 重试仍然截断且更短时保留第一次的内容，至少别丢信息
+        if (!parsed && second.text.length < backup.text.length) {
+          result = backup;
+          tryParse();
+        }
+      } catch (err) {
+        // 重试失败就保留第一次结果，错误在 parseError 里已经说明
+      }
     }
+
     recordHistory(scene, result.model, result.text, result.usage);
     ok(res, {
       scene,
       raw: result.text,
       parsed,
       parseError,
+      truncated: result.finishReason === 'length',
+      retried,
       usage: result.usage,
       inputTokensEstimate: estimate
     });
@@ -830,21 +891,29 @@ app.post('/api/ai/generate/stream', async (req, res) => {
 
   const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
   const userMessage = buildUserMessage(scene, input, context);
+  const callOptions = buildAiOptions(scene, options);
 
   try {
     const result = await ai.callAIStream(systemPrompt, userMessage, (delta) => {
       send({ type: 'delta', text: delta });
-    }, options || {});
+    }, callOptions);
 
     let parsed = null;
     let parseError = '';
     try {
       parsed = ai.parseAIJson(result.text);
     } catch (err) {
-      parseError = err.message;
+      parseError = describeParseError(err, result.finishReason === 'length');
     }
     recordHistory(scene, cfg.model_name, result.text, result.usage);
-    send({ type: 'done', raw: result.text, parsed, parseError });
+    // 流式已把增量发给前端，不能在此重试；由前端按 truncated 标记自动重跑一次
+    send({
+      type: 'done',
+      raw: result.text,
+      parsed,
+      parseError,
+      truncated: result.finishReason === 'length'
+    });
   } catch (err) {
     send({ type: 'error', message: err.message });
   } finally {
