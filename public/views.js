@@ -104,11 +104,12 @@ function renderWriting() {
     <div class="writing-layout">
       <aside class="chapter-pane">
         <div class="pane-head">
-          <span>章节 <em>${chapters.length}</em></span>
-          <div class="pane-head-actions">
-            <button class="btn btn-sm" id="volAdd">+ 分卷</button>
-            <button class="btn btn-sm" id="chAdd">+ 章节</button>
-          </div>
+          <span>分卷 / 章节</span>
+          <em>${volumes.length} 卷 · ${chapters.length} 章</em>
+        </div>
+        <div class="pane-actions">
+          <button class="btn btn-sm btn-primary" id="volAdd" title="创建一个新分卷">+ 新建分卷</button>
+          <button class="btn btn-sm" id="chAdd" title="在当前分卷下新建章节">+ 新建章节</button>
         </div>
         <div class="chapter-list" id="chapterList">${renderChapterListHtml(chapters, ch)}</div>
         <div class="pane-foot">总字数 ${totalWords} · ${volumes.length} 卷</div>

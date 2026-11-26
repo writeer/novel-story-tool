@@ -275,6 +275,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 1.4.0 | 大纲导图：节点、章节分组、根节点均可点击编辑，分组可批量改章节号 | `public/views.js`、`public/views.css` |
 | 2026-11-26 | 1.4.0 | 修复写作侧栏点击大纲节点报错（残留 `state.project.timeline` 引用） | `public/views.js` |
 | 2026-11-26 | 1.5.0 | 新增使用教程页：顶部入口、六节教程内容、锚点导航、3 套示例模板（预览 + 一键创建完整项目） | `public/guide.js`、`public/index.html`、`public/app.js`、`public/views.css` |
+| 2026-11-26 | 1.5.1 | 分卷入口更醒目：写作页左侧改为「分卷 / 章节」标题 + 新建分卷/新建章节按钮；概览写作进度增加分卷统计与「去写作 · 分卷管理」入口，并修正该处深色模式对比度 | `public/views.js`、`public/app.js`、`public/views.css`、`public/style.css` |
 
 ---
 

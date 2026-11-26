@@ -265,6 +265,16 @@ button { cursor: pointer; }
 }
 .char-search { max-width: 320px; }
 .char-search-count { font-size: 12px; color: var(--text-3); white-space: nowrap; }
+
+/* 概览页统计行 */
+.overview-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.overview-stats b { color: var(--text); }
 .char-card {
   background: var(--panel);
   border: 1px solid var(--border);

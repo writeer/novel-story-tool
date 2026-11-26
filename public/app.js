@@ -460,15 +460,21 @@ function renderOverview() {
     </div>
 
     <div class="panel">
-      <div class="panel-title">写作进度</div>
-      <div style="display:flex;gap:24px;color:#6b7280;font-size:13px">
-        <span>角色 <b style="color:#1f2937">${p.characters.length}</b> 个</span>
-        <span>关系 <b style="color:#1f2937">${p.relations.length}</b> 条</span>
-        <span>剧情节点 <b style="color:#1f2937">${allOutlineNodes().length}</b> 个</span>
-        <span>章节 <b style="color:#1f2937">${(p.chapters || []).length}</b> 个</span>
-        <span>正文 <b style="color:#1f2937">${formatWords((p.chapters || []).reduce((s, c) => s + (c.wordCount || 0), 0))}</b></span>
+      <div class="panel-title">
+        <span>写作进度</span>
+        <button class="btn btn-sm" id="ovGoWriting">去写作 · 分卷管理</button>
+      </div>
+      <div class="overview-stats">
+        <span>分卷 <b>${(p.volumes || []).length}</b> 卷</span>
+        <span>章节 <b>${(p.chapters || []).length}</b> 章</span>
+        <span>角色 <b>${p.characters.length}</b> 个</span>
+        <span>关系 <b>${p.relations.length}</b> 条</span>
+        <span>剧情节点 <b>${allOutlineNodes().length}</b> 个</span>
+        <span>正文 <b>${formatWords((p.chapters || []).reduce((s, c) => s + (c.wordCount || 0), 0))}</b></span>
       </div>
     </div>`;
+
+  $('#ovGoWriting').onclick = () => switchView('writing');
 
   $('#ovSave').onclick = async () => {
     try {
