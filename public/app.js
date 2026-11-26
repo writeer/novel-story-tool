@@ -220,6 +220,59 @@ function formatWords(n) {
   return num >= 10000 ? `${(num / 10000).toFixed(1)} 万字` : `${num} 字`;
 }
 
+/* ------------------------------ 大纲辅助 ------------------------------ */
+
+/** 当前项目的全部大纲 */
+function projectOutlines() {
+  return state.project.outlines || [];
+}
+
+/** 默认剧情大纲：优先 type=plot，否则取第一本 */
+function defaultPlotOutline() {
+  const list = projectOutlines();
+  return list.find((o) => o.type === 'plot') || list[0] || null;
+}
+
+/** 所有大纲节点扁平化，用于概览统计与 AI 上下文 */
+function allOutlineNodes() {
+  return projectOutlines().flatMap((o) => o.nodes || []);
+}
+
+/** 在所有大纲中定位节点，返回 { outline, node } */
+function locateOutlineNode(nodeId) {
+  for (const ol of projectOutlines()) {
+    const node = (ol.nodes || []).find((n) => n.id === nodeId);
+    if (node) return { outline: ol, node };
+  }
+  return null;
+}
+
+/** 批量写入大纲节点；未指定大纲时写入默认剧情大纲 */
+async function addOutlineNodes(nodes, outlineId) {
+  const p = state.project;
+  const ol = outlineId
+    ? projectOutlines().find((o) => o.id === outlineId)
+    : defaultPlotOutline();
+  if (!ol) throw new Error('请先在大纲页新建一本大纲');
+  const created = await api(`/api/projects/${p.id}/outlines/${ol.id}/nodes/batch`, 'POST', { nodes });
+  if (!Array.isArray(ol.nodes)) ol.nodes = [];
+  ol.nodes.push(...created);
+  return { outline: ol, created };
+}
+
+/** 更新某个大纲节点（自动定位所属大纲） */
+async function updateOutlineNode(nodeId, patch) {
+  const loc = locateOutlineNode(nodeId);
+  if (!loc) throw new Error('节点已不存在，请刷新后重试');
+  const updated = await api(
+    `/api/projects/${state.project.id}/outlines/${loc.outline.id}/nodes/${nodeId}`,
+    'PUT',
+    patch
+  );
+  Object.assign(loc.node, updated);
+  return updated;
+}
+
 /* ------------------------------ 新建项目 ------------------------------ */
 
 function openProjectForm() {
@@ -287,12 +340,11 @@ function renderCurrentView() {
   // 视图渲染函数集中在 views.js，这里只负责切换显隐与分发
   const renderers = {
     overview: typeof renderOverview === 'function' ? renderOverview : null,
-    mindmap: typeof renderMindmap === 'function' ? renderMindmap : null,
+    outline: typeof renderOutline === 'function' ? renderOutline : null,
     writing: typeof renderWriting === 'function' ? renderWriting : null,
     characters: typeof renderCharacters === 'function' ? renderCharacters : null,
     relations: typeof renderRelations === 'function' ? renderRelations : null,
-    world: typeof renderWorld === 'function' ? renderWorld : null,
-    timeline: typeof renderTimeline === 'function' ? renderTimeline : null
+    world: typeof renderWorld === 'function' ? renderWorld : null
   };
   Object.keys(renderers).forEach((v) => {
     const el = $('#tab' + v.charAt(0).toUpperCase() + v.slice(1));
@@ -301,6 +353,8 @@ function renderCurrentView() {
   if (!state.project) return;
   const fn = renderers[state.view];
   if (fn) fn();
+  // 各视图渲染后重新应用 AI 可见性，避免新渲染的 AI 按钮在未配置时露出
+  updateAiVisibility();
 }
 
 /* ------------------------------ 概览 ------------------------------ */
@@ -342,7 +396,7 @@ function renderOverview() {
       <div style="display:flex;gap:24px;color:#6b7280;font-size:13px">
         <span>角色 <b style="color:#1f2937">${p.characters.length}</b> 个</span>
         <span>关系 <b style="color:#1f2937">${p.relations.length}</b> 条</span>
-        <span>剧情节点 <b style="color:#1f2937">${p.timeline.length}</b> 个</span>
+        <span>剧情节点 <b style="color:#1f2937">${allOutlineNodes().length}</b> 个</span>
         <span>章节 <b style="color:#1f2937">${(p.chapters || []).length}</b> 个</span>
         <span>正文 <b style="color:#1f2937">${formatWords((p.chapters || []).reduce((s, c) => s + (c.wordCount || 0), 0))}</b></span>
       </div>
@@ -653,8 +707,11 @@ function renderRelations() {
                   .map(
                     (r) => `
               <div class="rel-item ${state.selectedRelationId === r.id ? 'active' : ''}" data-sel="${r.id}">
-                <div class="pair">${h(nameOf(r.from))} → ${h(nameOf(r.to))}</div>
-                <div class="type">${h(r.type || '')}</div>
+                <div class="rel-item-main">
+                  <div class="pair">${h(nameOf(r.from))} → ${h(nameOf(r.to))}</div>
+                  <div class="type">${h(r.type || '')}</div>
+                </div>
+                <button class="btn btn-sm btn-ghost rel-del" data-rel-del="${r.id}">删除</button>
               </div>`
                   )
                   .join('')
@@ -680,7 +737,25 @@ function renderRelations() {
   $$('.node-circle', $('#tabRelations')).forEach((el) => {
     el.onclick = () => {
       const c = state.project.characters.find((x) => x.id === el.dataset.char);
-      openCharacterForm(c);
+      // 点击节点先看完整角色详情，详情弹窗内可继续编辑
+      openCharacterDetail(c);
+    };
+  });
+  $$('[data-rel-del]', $('#tabRelations')).forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      const relItem = state.project.relations.find((r) => r.id === b.dataset.relDel);
+      if (!relItem) return;
+      if (!(await confirmDialog('确定删除这条人物关系？', '删除'))) return;
+      try {
+        await api(`/api/projects/${state.project.id}/relations/${relItem.id}`, 'DELETE');
+        state.project.relations = state.project.relations.filter((r) => r.id !== relItem.id);
+        if (state.selectedRelationId === relItem.id) state.selectedRelationId = null;
+        renderRelations();
+        toast('已删除关系', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     };
   });
 
@@ -763,21 +838,22 @@ function aiCpDesign(relation) {
         arc: c.arc
       }))
     },
-    saveLabel: '添加到剧情时间线',
+    saveLabel: '添加到剧情大纲',
     onSave: async (parsed) => {
       const stages = (parsed.data && parsed.data.stages) || [];
       if (!stages.length) throw new Error('AI 没有返回可用的感情节点');
+      const base = (defaultPlotOutline()?.nodes || []).length;
       const nodes = stages.map((s, i) => ({
         title: s.title || `感情节点 ${i + 1}`,
-        chapter: Number(s.chapter) || p.timeline.length + i + 1,
+        chapter: Number(s.chapter) || base + i + 1,
         summary: s.summary || '',
         detail: [s.detail, s.keyScene ? `高光场景：${s.keyScene}` : '', s.favorability ? `好感度：${s.favorability}` : '']
           .filter(Boolean)
           .join('\n'),
         characters: [relation.from, relation.to]
       }));
-      await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes });
-      toast(`已添加 ${nodes.length} 个感情节点到时间线`, 'success');
+      await addOutlineNodes(nodes);
+      toast(`已添加 ${nodes.length} 个感情节点到剧情大纲`, 'success');
       await refreshProject();
     }
   });
@@ -815,23 +891,24 @@ function aiLoveTriangle(relation) {
     onSave: async (parsed) => {
       const scenes = (parsed.data && parsed.data.scenes) || [];
       if (!scenes.length) throw new Error('AI 没有返回可用的桥段');
+      const base = (defaultPlotOutline()?.nodes || []).length;
       const nodes = scenes.map((s, i) => ({
         title: s.title || `拉扯桥段 ${i + 1}`,
-        chapter: p.timeline.length + i + 1,
+        chapter: base + i + 1,
         summary: s.summary || '',
         detail: s.detail || '',
         characters: [relation.from, relation.to]
       }));
-      await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes });
+      await addOutlineNodes(nodes);
       toast(`已添加 ${nodes.length} 个桥段`, 'success');
       await refreshProject();
     }
   });
 }
 
-/* ------------------------------ 时间线 ------------------------------ */
+/* ------------------------------ 旧时间线视图（已由大纲模块取代，保留但不再挂载） ------------------------------ */
 
-function renderTimeline() {
+function renderLegacyTimeline() {
   const p = state.project;
   const nodes = [...p.timeline].sort((a, b) => (a.chapter || 0) - (b.chapter || 0));
   const nameOf = (id) => (p.characters.find((c) => c.id === id) || {}).name || '';
@@ -905,10 +982,18 @@ function renderTimeline() {
   });
 }
 
-function openNodeForm(node) {
+/**
+ * 节点编辑表单
+ * @param {object} outline 所属大纲；不传则写入默认剧情大纲
+ * @param {object} node    已有节点表示编辑，否则为新增
+ */
+function openNodeForm(outline, node) {
   const p = state.project;
+  const target = outline || defaultPlotOutline();
+  if (!target) return toast('请先在大纲页新建一本大纲', 'error');
   const editing = Boolean(node);
   const n = node || {};
+  const outlineNodes = target.nodes || [];
   const charOptions = p.characters
     .map(
       (c) =>
@@ -918,16 +1003,31 @@ function openNodeForm(node) {
     )
     .join('');
 
+  const statusOptions = [
+    ['planned', '计划中'],
+    ['writing', '进行中'],
+    ['done', '已完成']
+  ];
+
   const { root, close } = openModal({
-    title: editing ? '编辑剧情节点' : '新增剧情节点',
+    title: editing ? `编辑节点 · ${target.title}` : `新增节点 · ${target.title}`,
     wide: true,
     body: `
       <div class="form-row">
         <div class="field" style="flex:2"><label>节点标题 *</label><input class="input" id="nTitle" value="${h(n.title || '')}" /></div>
-        <div class="field"><label>章节号</label><input class="input" id="nChapter" type="number" value="${n.chapter || p.timeline.length + 1}" /></div>
+        <div class="field"><label>章节号 / 序号</label><input class="input" id="nChapter" type="number" value="${n.chapter || outlineNodes.length + 1}" /></div>
+        <div class="field"><label>状态</label>
+          <select class="select" id="nStatus">
+            ${statusOptions.map(([v, t]) => `<option value="${v}" ${(n.status || 'planned') === v ? 'selected' : ''}>${t}</option>`).join('')}
+          </select>
+        </div>
       </div>
       <div class="field"><label>节点概述</label><textarea class="textarea" id="nSummary" style="min-height:60px">${h(n.summary || '')}</textarea></div>
-      <div class="field"><label>详细剧情</label><textarea class="textarea" id="nDetail" style="min-height:140px">${h(n.detail || '')}</textarea></div>
+      <div class="field"><label>详细内容</label><textarea class="textarea" id="nDetail" style="min-height:150px">${h(n.detail || '')}</textarea></div>
+      <div class="form-row">
+        <div class="field"><label>地点</label><input class="input" id="nLocation" value="${h(n.location || '')}" /></div>
+        <div class="field"><label>时间</label><input class="input" id="nTime" value="${h(n.time || '')}" /></div>
+      </div>
       <div class="field"><label>伏笔</label><textarea class="textarea" id="nForeshadow" style="min-height:60px">${h(n.foreshadowing || '')}</textarea></div>
       <div class="field"><label>涉及角色</label><div id="nChars">${charOptions || '<span class="hint">暂无角色</span>'}</div></div>`,
     footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="nSave">保存</button>`
@@ -938,15 +1038,21 @@ function openNodeForm(node) {
     if (!title) return toast('请填写节点标题', 'error');
     const body = {
       title,
-      chapter: Number($('#nChapter', root).value) || p.timeline.length + 1,
+      chapter: Number($('#nChapter', root).value) || outlineNodes.length + 1,
       summary: $('#nSummary', root).value,
       detail: $('#nDetail', root).value,
+      location: $('#nLocation', root).value,
+      time: $('#nTime', root).value,
       foreshadowing: $('#nForeshadow', root).value,
+      status: $('#nStatus', root).value,
       characters: $$('#nChars input:checked', root).map((i) => i.value)
     };
     try {
-      if (editing) await api(`/api/projects/${p.id}/timeline/${node.id}`, 'PUT', body);
-      else await api(`/api/projects/${p.id}/timeline`, 'POST', body);
+      if (editing) {
+        await api(`/api/projects/${p.id}/outlines/${target.id}/nodes/${node.id}`, 'PUT', body);
+      } else {
+        await api(`/api/projects/${p.id}/outlines/${target.id}/nodes`, 'POST', body);
+      }
       close();
       toast('已保存', 'success');
       refreshProject();
@@ -973,7 +1079,7 @@ function aiExpandNode(node) {
       const detail = d.detail || parsed.content || '';
       const patch = { detail };
       if (d.scene) patch.summary = node.summary || d.scene.slice(0, 80);
-      await api(`/api/projects/${p.id}/timeline/${node.id}`, 'PUT', patch);
+      await updateOutlineNode(node.id, patch);
       toast('已保存到节点详情', 'success');
       await refreshProject();
     }
@@ -981,7 +1087,7 @@ function aiExpandNode(node) {
 }
 
 /** 桥段生成 */
-function aiGenerateTrope(node) {
+function aiGenerateTrope(node, outline) {
   const p = state.project;
   openAIPanel({
     title: `AI 桥段 · ${node.title}`,
@@ -1001,7 +1107,7 @@ function aiGenerateTrope(node) {
         summary: b.summary || '',
         detail: b.detail || ''
       }));
-      await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes });
+      await addOutlineNodes(nodes, outline ? outline.id : undefined);
       toast(`已添加 ${nodes.length} 个桥段节点`, 'success');
       await refreshProject();
     }
@@ -1023,31 +1129,32 @@ function aiForeshadow(node) {
     onSave: async (parsed) => {
       const d = parsed.data || {};
       const text = d.foreshadowing || parsed.content || '';
-      await api(`/api/projects/${p.id}/timeline/${node.id}`, 'PUT', { foreshadowing: text });
+      await updateOutlineNode(node.id, { foreshadowing: text });
       toast('已保存伏笔', 'success');
       await refreshProject();
     }
   });
 }
 
-/** 续写节点 */
-function aiContinueTimeline() {
+/** 续写节点（写入指定大纲，默认剧情大纲） */
+function aiContinueOutline(outline) {
+  const target = outline || defaultPlotOutline();
   const p = state.project;
-  if (!p.timeline.length) return toast('先创建至少一个剧情节点，AI 才能续写', 'error');
+  if (!target || !(target.nodes || []).length) return toast('先创建至少一个节点，AI 才能续写', 'error');
   openAIPanel({
-    title: 'AI 续写剧情节点',
+    title: 'AI 续写节点',
     scene: 'timeline_continue',
     inputLabel: '续写方向（可留空）',
     placeholder: '例如：接下来进入宗门大比，主角必须隐藏实力',
     presets: ['自然推进主线', '制造一次小高潮', '转入感情线', '埋下新反派线索'],
-    defaultInput: '请基于现有时间线自然续写后续剧情节点。',
+    defaultInput: '请基于现有大纲自然续写后续节点。',
     context: projectContext(),
-    saveLabel: '批量插入时间线',
+    saveLabel: '批量插入大纲',
     onSave: async (parsed) => {
       const list = (parsed.data && parsed.data.nodes) || [];
       if (!list.length) throw new Error('AI 没有返回可用的节点');
-      if (!(await confirmDialog(`将插入 ${list.length} 个新节点到时间线末尾，是否继续？`, '插入'))) return;
-      const base = p.timeline.reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
+      if (!(await confirmDialog(`将插入 ${list.length} 个新节点到《${target.title}》，是否继续？`, '插入'))) return;
+      const base = (target.nodes || []).reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
       const nodes = list.map((n, i) => ({
         title: n.title || `续写节点 ${i + 1}`,
         chapter: Number(n.chapter) || base + i + 1,
@@ -1055,15 +1162,16 @@ function aiContinueTimeline() {
         detail: n.detail || '',
         foreshadowing: n.foreshadowing || ''
       }));
-      await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes });
+      await addOutlineNodes(nodes, target.id);
       toast(`已插入 ${nodes.length} 个节点`, 'success');
       await refreshProject();
     }
   });
 }
 
-/** 一键优化节奏 */
-function aiPolishTimeline() {
+/** 一键优化节奏（写入指定大纲，默认剧情大纲） */
+function aiPolishOutline(outline) {
+  const target = outline || defaultPlotOutline();
   const p = state.project;
   openAIPanel({
     title: 'AI 一键优化节奏',
@@ -1071,21 +1179,21 @@ function aiPolishTimeline() {
     inputLabel: '优化侧重',
     placeholder: '例如：前半段太拖，希望尽快进入冲突',
     presets: ['整体节奏诊断', '删减冗余情节', '补充过渡节点', '加强章节钩子'],
-    defaultInput: '请分析现有时间线的剧情密度与起伏节奏，给出调整建议。',
+    defaultInput: '请分析现有大纲的剧情密度与起伏节奏，给出调整建议。',
     context: projectContext(),
     saveLabel: '插入建议的新增节点',
     optionalSave: true,
     onSave: async (parsed) => {
       const list = (parsed.data && parsed.data.addNodes) || [];
       if (!list.length) return toast('本次建议没有新增节点可插入', '');
-      const base = p.timeline.reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
+      const base = (target.nodes || []).reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
       const nodes = list.map((n, i) => ({
         title: n.title || `过渡节点 ${i + 1}`,
         chapter: Number(n.chapter) || base + i + 1,
         summary: n.summary || '',
         detail: n.detail || ''
       }));
-      await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes });
+      await addOutlineNodes(nodes, target.id);
       toast(`已插入 ${nodes.length} 个建议节点`, 'success');
       await refreshProject();
     }
@@ -1130,7 +1238,7 @@ function aiGenerateOutline() {
       if (Array.isArray(d.characters) && d.characters.length) {
         await api(`/api/projects/${project.id}/characters/batch`, 'POST', { characters: d.characters });
       }
-      // 三幕关键节点 → 时间线
+      // 三幕关键节点 → 新建项目的默认剧情大纲
       const nodes = [];
       let chapter = 1;
       (d.acts || []).forEach((act) => {
@@ -1144,7 +1252,10 @@ function aiGenerateOutline() {
         });
       });
       if (nodes.length) {
-        await api(`/api/projects/${project.id}/timeline/batch`, 'POST', { nodes });
+        const outline = (project.outlines || [])[0];
+        if (outline) {
+          await api(`/api/projects/${project.id}/outlines/${outline.id}/nodes/batch`, 'POST', { nodes });
+        }
       }
       toast('新项目已创建', 'success');
       await loadProjects();
@@ -1221,15 +1332,15 @@ function aiFragmentSort() {
 
       const nodes = (d.timeline || []).filter((n) => n && n.title);
       if (nodes.length) {
-        const base = p.timeline.reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
+        const base = (defaultPlotOutline()?.nodes || []).reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
         const payload = nodes.map((n, i) => ({
           title: n.title,
           chapter: Number(n.chapter) || base + i + 1,
           summary: n.summary || '',
           detail: n.detail || ''
         }));
-        const created = await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes: payload });
-        nodeCount = created.length;
+        const result = await addOutlineNodes(payload);
+        nodeCount = result.created.length;
       }
 
       toast(`导入完成：角色 ${charCount}、关系 ${relCount}、节点 ${nodeCount}`, 'success');
@@ -1731,14 +1842,21 @@ function projectContext() {
       type: r.type,
       description: r.description
     })),
-    timeline: [...p.timeline]
-      .sort((a, b) => (a.chapter || 0) - (b.chapter || 0))
-      .map((n) => ({
-        chapter: n.chapter,
-        title: n.title,
-        summary: n.summary,
-        foreshadowing: n.foreshadowing
-      }))
+    // 多本大纲分别带给模型，便于区分剧情、人物、设定等维度
+    outlines: projectOutlines().map((ol) => ({
+      title: ol.title,
+      type: ol.type,
+      description: (ol.description || '').slice(0, 300),
+      nodes: [...(ol.nodes || [])]
+        .sort((a, b) => (a.chapter || 0) - (b.chapter || 0))
+        .slice(0, 60)
+        .map((n) => ({
+          chapter: n.chapter,
+          title: n.title,
+          summary: n.summary,
+          foreshadowing: n.foreshadowing
+        }))
+    }))
   };
 }
 

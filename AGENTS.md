@@ -14,7 +14,7 @@
 1. **隐私优先**：密钥、作品数据全部留在本机，无云端中转。
 2. **广泛兼容**：只依赖 OpenAI `chat/completions` 协议。
 3. **场景化嵌入**：不做通用聊天框，每个 AI 入口对应一个明确创作场景。
-4. **结果可落库**：AI 输出必须是结构化 JSON，能自动写入角色 / 关系 / 时间线。
+4. **结果可落库**：AI 输出必须是结构化 JSON，能自动写入角色 / 关系 / 大纲节点。
 5. **可开关**：未配置 AI 时，所有 AI 入口隐藏，手动功能完全可用。
 6. **人工审核**：AI 结果先展示、可编辑，确认后才写入，禁止静默覆盖。
 
@@ -27,7 +27,7 @@ novel-story-tool/
 ├── package.json            # express + axios
 ├── server.js               # 后端主程序：基础 API + AI 路由
 ├── lib/
-│   ├── store.js            # 本地 JSON 存储层（项目 / 角色 / 关系 / 时间线 / 历史）
+│   ├── store.js            # 本地 JSON 存储层（项目 / 角色 / 关系 / 大纲 / 章节 / 世界观 / 历史）
 │   └── ai.js               # AI 底层：配置读写、callAI、流式、错误翻译、JSON 解析
 ├── config/
 │   ├── ai-config.json      # 本地密钥（git 忽略，首次启动自动生成）
@@ -37,8 +37,8 @@ novel-story-tool/
 │   ├── index.html          # 页面骨架与导航
 │   ├── style.css           # 基础样式
 │   ├── views.css           # 写作 / 导图 / 世界观 / 角色详情样式
-│   ├── views.js            # 扩展视图：写作工作台、大纲导图、世界观、角色详情
-│   └── app.js              # 前端通用框架：项目、角色、关系、时间线、AI 面板
+│   ├── views.js            # 扩展视图：写作工作台、多本大纲（列表/导图）、世界观、角色详情
+│   └── app.js              # 前端通用框架：项目、角色、关系、AI 面板、大纲辅助函数
 ├── data/                   # 作品数据（git 忽略）
 ├── agents/                 # 专项子 Agent 规范
 └── AGENTS.md               # 本文件
@@ -63,10 +63,14 @@ novel-story-tool/
     { "id": "rel-xxxx", "from": "char-a", "to": "char-b",
       "type": "", "description": "", "strength": 50 }
   ],
-  "timeline": [
-    { "id": "node-xxxx", "title": "", "chapter": 1, "summary": "", "detail": "",
-      "characters": ["char-a"], "location": "", "time": "",
-      "foreshadowing": "", "status": "planned" }
+  "outlines": [
+    { "id": "ol-xxxx", "type": "master|plot|detail|character|bio|setting|custom",
+      "title": "", "description": "", "createdAt": "", "updatedAt": "",
+      "nodes": [
+        { "id": "node-xxxx", "title": "", "chapter": 1, "summary": "", "detail": "",
+          "characters": ["char-a"], "location": "", "time": "",
+          "foreshadowing": "", "status": "planned" }
+      ] }
   ],
   "chapters": [
     { "id": "chap-xxxx", "title": "", "chapter": 1, "content": "",
@@ -83,11 +87,13 @@ novel-story-tool/
 约定：
 
 - 关系两端存**角色 ID**，AI 上下文里转换成姓名，落库时再映射回 ID。
-- 时间线按 `chapter` 排序，缺省章节号自动追加到末尾。
-- `chapters` 与 `timeline` 通过 `chapter` 序号关联：写作时按当前章节号筛选本章大纲节点。
+- 大纲可以有**多本**，用 `type` 区分：`master` 剧情总纲、`plot` 剧情大纲、`detail` 细纲、`character` 人物大纲、`bio` 小传、`setting` 设定大纲、`custom` 自定义。
+- 每本大纲的 `nodes` 独立存储，节点按 `chapter`（或序号）排序，缺省时追加到该大纲末尾。
+- `chapters` 与剧情大纲通过 `chapter` 序号关联：写作时按当前章节号筛选「本章大纲」。
 - `wordCount` 由后端按「去除空白字符后的长度」计算，前端不自行写入。
-- 旧项目文件缺少 `chapters` / `world` 时，`readProject()` 会自动补空数组。
-- `outline.md` 是 `project.json` 的只读导出，不要手改后指望反向同步。
+- 旧项目文件缺少 `chapters` / `world` / `outlines` 时，`readProject()` 会自动补齐；旧 `timeline` 会一次性迁移为第一本 `plot` 大纲并删除旧字段。
+- 项目至少保留一本大纲，删除最后一本会被后端拒绝。
+- `outline.md` 是 `project.json` 的只读导出，按大纲逐本输出；手改它不会反向同步。
 
 ---
 
@@ -108,9 +114,12 @@ novel-story-tool/
 | POST | `/api/projects/:id/relations` | 新增关系 |
 | POST | `/api/projects/:id/relations/batch` | 批量新增关系 |
 | PUT/DELETE | `/api/projects/:id/relations/:rid` | 更新/删除关系 |
-| POST | `/api/projects/:id/timeline` | 新增节点 |
-| POST | `/api/projects/:id/timeline/batch` | 批量新增节点 |
-| PUT/DELETE | `/api/projects/:id/timeline/:nid` | 更新/删除节点 |
+| GET | `/api/projects/:id/outlines` | 大纲列表（多本） |
+| POST | `/api/projects/:id/outlines` | 新建大纲（类型 + 标题 + 说明） |
+| PUT/DELETE | `/api/projects/:id/outlines/:oid` | 更新大纲设置 / 删除大纲 |
+| POST | `/api/projects/:id/outlines/:oid/nodes` | 新增大纲节点 |
+| POST | `/api/projects/:id/outlines/:oid/nodes/batch` | 批量新增大纲节点 |
+| PUT/DELETE | `/api/projects/:id/outlines/:oid/nodes/:nid` | 更新/删除大纲节点（所有字段可改） |
 | GET | `/api/projects/:id/chapters` | 章节列表（按章节号排序） |
 | POST | `/api/projects/:id/chapters` | 新建章节 |
 | PUT/DELETE | `/api/projects/:id/chapters/:chid` | 更新/删除章节（更新时重算字数） |
@@ -176,7 +185,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - **错误必翻译**：所有模型错误统一走 `friendlyError()`，输出中文可操作提示。
 - **不做静默覆盖**：AI 落库前必须有用户确认或显式点击保存。
 - **改动要克制**：不新增未被要求的配置项、抽象层与「未来可能用到」的字段。
-- **前端按视图分文件**：`app.js` 负责通用框架与项目/角色/关系/时间线/AI 面板；`views.js` 负责写作工作台、大纲导图、世界观、角色详情。新增视图在 `renderCurrentView` 的分发表里登记，并同步在 `index.html` 加容器。
+- **前端按视图分文件**：`app.js` 负责通用框架与项目/角色/关系/AI 面板；`views.js` 负责写作工作台、多本大纲（列表 + 导图）、世界观、角色详情。新增视图在 `renderCurrentView` 的分发表里登记，并同步在 `index.html` 加容器。
+- **大纲节点统一走大纲接口**：新增/更新/删除节点必须带 `outlineId`，禁止再写入已废弃的 `timeline` 字段；AI 落库统一使用 `addOutlineNodes()` 与 `updateOutlineNode()`。
 - **写作必须自动保存**：正文编辑采用 1 秒防抖自动保存，切换章节/视图/项目前调用 `WritingView.flush()`，不允许出现「切走即丢失」。
 
 ---
@@ -213,6 +223,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | `Start-Process` 启动的 node 在命令结束后被回收 | 执行环境隔离进程 | 本地长驻服务用工具的 background 方式启动，不要依赖 Start-Process |
 | 2026-11-26 | 思维导图只显示章节分组，剧情节点全部丢失 | 分组时 `groupMap` 与 `groups` 各自 `[]`，节点推进了 map 中的数组，渲染读取的是另一个空数组 | 分组必须只创建一个对象，同时放进 `groups` 与 `groupMap`，避免引用不一致 |
 | 2026-11-26 | 写作页在中等宽度下右侧「本章大纲」消失 | 媒体查询直接 `display:none` 隐藏侧栏 | 窄屏应把侧栏改为底部一行而非隐藏，保证核心信息始终可见 |
+| 2026-11-26 | 多本大纲改造后，旧 `timeline` 数据在界面上不可见 | 数据结构从单一 timeline 改为 outlines 数组 | 读取时做一次性迁移：旧 timeline 转入第一本 `plot` 大纲并写回、删除旧字段；迁移必须幂等且落盘 |
+| 2026-11-26 | 渲染后才生成的 AI 按钮在未配置时仍然显示 | `updateAiVisibility()` 只在启动时执行一次 | 每次 `renderCurrentView()` 结束后都要重新应用 AI 可见性 |
 
 ### 7.4 变更日志
 
@@ -229,6 +241,12 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 1.1.0 | 新增大纲思维导图：作品为根、章节分组、SVG 贝塞尔连线、滚轮缩放、拖拽平移、点击节点编辑 | `public/views.js`、`public/views.css` |
 | 2026-11-26 | 1.1.0 | 新增世界观条目管理：六类分类、标签、搜索筛选、卡片 CRUD | `server.js`、`public/views.js` |
 | 2026-11-26 | 1.1.0 | 角色卡片新增详情弹窗；项目卡片与概览展示章节数与总字数 | `public/app.js`、`public/views.js` |
+| 2026-11-26 | 1.2.0 | 大纲升级为多本：支持剧情总纲/剧情大纲/细纲/人物大纲/小传/设定大纲/自定义，独立新建、设置、删除 | `lib/store.js`、`server.js`、`public/views.js` |
+| 2026-11-26 | 1.2.0 | 新增大纲列表页与编辑页：进入 / 退出、列表与导图切换、节点增删改、AI 续写与优化节奏 | `public/views.js`、`public/views.css` |
+| 2026-11-26 | 1.2.0 | 节点表单扩展为全字段可改（标题/章节/状态/概述/详情/地点/时间/伏笔/角色） | `public/app.js` |
+| 2026-11-26 | 1.2.0 | AI 落库目标从 timeline 改为大纲节点；旧 timeline 数据自动迁移 | `public/app.js`、`lib/store.js` |
+| 2026-11-26 | 1.2.0 | 关系图增强：节点点击查看角色详情、关系列表支持删除 | `public/app.js`、`public/views.css` |
+| 2026-11-26 | 1.2.0 | 写作侧栏「本章大纲」改读剧情大纲节点 | `public/views.js` |
 
 ---
 
@@ -241,16 +259,19 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] 保存配置后，`GET /api/ai/config` 不返回明文密钥
 - [ ] 连接测试成功 / 失败都能给出中文提示
 - [ ] 角色扩写结果能写回角色档案
-- [ ] 感情线结果能写入时间线并关联两个角色
-- [ ] 碎片整理能同时创建角色、关系、节点
+- [ ] 感情线结果能写入剧情大纲并关联两个角色
+- [ ] 碎片整理能同时创建角色、关系、大纲节点
 - [ ] 大纲生成能创建新项目并填充角色与节点
 - [ ] 流式输出中断时前端有错误提示，不静默失败
 - [ ] `data/` 与 `config/ai-config.json` 未进入 git 暂存区
 - [ ] 写作页编辑后 1 秒自动保存，切换章节/视图前不丢失正文
-- [ ] 写作页右侧「本章大纲」按当前章节号正确筛选节点
-- [ ] 思维导图能显示作品根节点、章节分组与全部剧情节点
+- [ ] 写作页右侧「本章大纲」按当前章节号从剧情大纲筛选节点
+- [ ] 思维导图能显示大纲根节点、分组与全部节点
 - [ ] 世界观条目增删改后卡片与 `outline.md` 同步更新
 - [ ] 旧项目文件缺少 `chapters` / `world` 字段时仍能正常打开
+- [ ] 旧 `timeline` 项目首次打开能自动迁移为剧情大纲，且不重复迁移
+- [ ] 多本大纲可分别新建、进入、退出、导图切换，退出后回到列表
+- [ ] 删除最后一本大纲时后端拒绝并返回中文提示
 
 ---
 
@@ -261,5 +282,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - `outline.md` 为单向导出，编辑它不会回写 `project.json`。
 - 正文编辑器为**纯文本**，暂不支持富文本与 Markdown 实时渲染；阅读模式按空行分段。
 - 思维导图为**自动布局**，暂不支持拖拽调整节点位置；节点位置由章节号与节点顺序决定。
-- 章节与时间线通过 `chapter` 序号弱关联，移动章节号不会自动迁移正文。
+- 大纲节点的「章节号」在人物大纲/小传中用作**序号**，不做语义区分。
+- 章节与剧情大纲通过 `chapter` 序号弱关联，移动章节号不会自动迁移正文。
+- 旧的 `renderLegacyTimeline` / `renderLegacyMindmap` 视图代码保留但不再挂载导航，后续清理时需一并删除对应 AI 入口。
 - 当前无多用户与鉴权，仅适合本机单用户使用。

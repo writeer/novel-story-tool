@@ -184,7 +184,9 @@ function bindEditorEvents(ch) {
 function renderChapterContext(ch, liveContent) {
   const p = state.project;
   const content = liveContent !== undefined ? liveContent : ch.content || '';
-  const nodes = (p.timeline || []).filter((n) => Number(n.chapter) === Number(ch.chapter));
+  // 本章大纲只取剧情大纲中章节号一致的节点
+  const plot = defaultPlotOutline();
+  const nodes = ((plot && plot.nodes) || []).filter((n) => Number(n.chapter) === Number(ch.chapter));
 
   const outlineEl = $('#chapterOutline');
   if (outlineEl) {
@@ -382,7 +384,7 @@ window.WritingView = {
 
 let mmDragMove = null;
 
-function renderMindmap() {
+function renderLegacyMindmap() {
   const p = state.project;
   const nodes = [...(p.timeline || [])].sort((a, b) => (a.chapter || 0) - (b.chapter || 0));
 
@@ -768,5 +770,463 @@ function openCharacterDetail(c) {
   $('#detailEdit', root).onclick = () => {
     close();
     openCharacterForm(c);
+  };
+}
+
+/* ============================================================
+ * 五、多本大纲管理
+ * 支持剧情总纲、剧情大纲、细纲、人物大纲、小传、设定大纲等
+ * 每本大纲独立存储节点，可分别进入、编辑、保存、退出
+ * ============================================================ */
+
+const OUTLINE_TYPE_LABELS = {
+  master: '剧情总纲',
+  plot: '剧情大纲',
+  detail: '细纲',
+  character: '人物大纲',
+  bio: '小传节点',
+  setting: '设定大纲',
+  custom: '自定义'
+};
+const OUTLINE_TYPE_ORDER = ['master', 'plot', 'detail', 'character', 'bio', 'setting', 'custom'];
+
+const NODE_STATUS_LABELS = {
+  planned: '计划中',
+  writing: '进行中',
+  done: '已完成'
+};
+
+// 当前打开的大纲与展示模式（列表 / 导图）
+const outlineState = { outlineId: null, mode: 'list' };
+let outlineGraphDrag = null;
+
+function outlineTypeLabel(type) {
+  return OUTLINE_TYPE_LABELS[type] || '自定义';
+}
+
+function sortedOutlineNodes(outline) {
+  return [...(outline.nodes || [])].sort((a, b) => (a.chapter || 0) - (b.chapter || 0));
+}
+
+function renderOutline() {
+  const list = projectOutlines();
+  const current = list.find((o) => o.id === outlineState.outlineId);
+  if (current) renderOutlineEditor(current);
+  else {
+    outlineState.outlineId = null;
+    renderOutlineList();
+  }
+  updateAiVisibility();
+}
+
+/* ---------------- 大纲列表 ---------------- */
+
+function renderOutlineList() {
+  const list = projectOutlines();
+  const cards = list.length
+    ? list
+        .map(
+          (ol) => `
+      <div class="outline-card" data-open="${ol.id}">
+        <div class="outline-card-head">
+          <span class="outline-type">${h(outlineTypeLabel(ol.type))}</span>
+          <span class="outline-count">${(ol.nodes || []).length} 个节点</span>
+        </div>
+        <h3>${h(ol.title)}</h3>
+        <p>${h(truncate(ol.description || '暂无说明', 70))}</p>
+        <div class="outline-card-foot">
+          <span>${formatDate(ol.updatedAt)}</span>
+          <div class="outline-card-actions">
+            <button class="btn btn-sm" data-settings="${ol.id}">设置</button>
+            <button class="btn btn-sm btn-ghost" data-remove="${ol.id}">删除</button>
+            <button class="btn btn-sm btn-primary" data-enter="${ol.id}">打开</button>
+          </div>
+        </div>
+      </div>`
+        )
+        .join('')
+    : `<div class="empty" style="grid-column:1/-1">
+        还没有大纲<br/><span style="font-size:12px">新建一本「剧情大纲」或「人物大纲」开始规划</span>
+      </div>`;
+
+  $('#tabOutline').innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">大纲</h1>
+        <p class="page-sub">剧情总纲、剧情大纲、细纲、人物大纲、小传、设定大纲可分别建立、独立编辑</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-primary" id="olAdd">新建大纲</button>
+      </div>
+    </div>
+    <div class="outline-grid">${cards}</div>`;
+
+  $('#olAdd').onclick = () => openOutlineForm();
+
+  const enter = (id) => {
+    outlineState.outlineId = id;
+    outlineState.mode = 'list';
+    renderOutline();
+  };
+
+  $$('[data-open]', $('#tabOutline')).forEach((el) => {
+    el.onclick = (e) => {
+      if (e.target.closest('button')) return;
+      enter(el.dataset.open);
+    };
+  });
+  $$('[data-enter]', $('#tabOutline')).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      enter(b.dataset.enter);
+    };
+  });
+  $$('[data-settings]', $('#tabOutline')).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      openOutlineForm(projectOutlines().find((o) => o.id === b.dataset.settings));
+    };
+  });
+  $$('[data-remove]', $('#tabOutline')).forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      const ol = projectOutlines().find((o) => o.id === b.dataset.remove);
+      if (!ol) return;
+      if (projectOutlines().length <= 1) return toast('至少需要保留一本大纲', 'error');
+      if (!(await confirmDialog(`删除《${ol.title}》后其下 ${(ol.nodes || []).length} 个节点一并移除，确定？`, '删除'))) return;
+      try {
+        await api(`/api/projects/${state.project.id}/outlines/${ol.id}`, 'DELETE');
+        state.project.outlines = projectOutlines().filter((o) => o.id !== ol.id);
+        if (outlineState.outlineId === ol.id) outlineState.outlineId = null;
+        renderOutline();
+        toast('已删除大纲', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    };
+  });
+}
+
+/* ---------------- 大纲编辑页 ---------------- */
+
+function renderOutlineEditor(outline) {
+  const nodes = sortedOutlineNodes(outline);
+  $('#tabOutline').innerHTML = `
+    <div class="outline-editor-head">
+      <button class="btn btn-sm" id="olBack">← 退出大纲</button>
+      <div class="outline-editor-title">
+        <h1>${h(outline.title)}</h1>
+        <span class="outline-type">${h(outlineTypeLabel(outline.type))}</span>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-sm ${outlineState.mode === 'list' ? 'btn-primary' : ''}" id="olListMode">列表</button>
+        <button class="btn btn-sm ${outlineState.mode === 'graph' ? 'btn-primary' : ''}" id="olGraphMode">导图</button>
+        <button class="btn btn-sm" id="olSettings">大纲设置</button>
+        <button class="btn btn-sm btn-ai" id="olContinue">AI 续写</button>
+        <button class="btn btn-sm btn-ai" id="olPolish">AI 优化节奏</button>
+        <button class="btn btn-sm btn-primary" id="olAddNode">新增节点</button>
+      </div>
+    </div>
+    <p class="page-sub" style="margin:-4px 0 14px">${h(outline.description || '暂无说明')} · 共 ${nodes.length} 个节点</p>
+    <div id="outlineBody"></div>`;
+
+  $('#olBack').onclick = () => {
+    outlineState.outlineId = null;
+    renderOutline();
+  };
+  $('#olSettings').onclick = () => openOutlineForm(outline);
+  $('#olAddNode').onclick = () => openNodeForm(outline);
+  $('#olContinue').onclick = () => aiContinueOutline(outline);
+  $('#olPolish').onclick = () => aiPolishOutline(outline);
+  $('#olListMode').onclick = () => {
+    outlineState.mode = 'list';
+    renderOutlineEditor(outline);
+  };
+  $('#olGraphMode').onclick = () => {
+    outlineState.mode = 'graph';
+    renderOutlineEditor(outline);
+  };
+
+  renderOutlineBody(outline);
+}
+
+function renderOutlineBody(outline) {
+  if (outlineState.mode === 'graph') renderOutlineGraph(outline);
+  else renderOutlineNodeList(outline);
+}
+
+/* ---------------- 列表模式 ---------------- */
+
+function renderOutlineNodeList(outline) {
+  const nodes = sortedOutlineNodes(outline);
+  const p = state.project;
+  const nameOf = (id) => (p.characters.find((c) => c.id === id) || {}).name || '';
+
+  const body = nodes.length
+    ? nodes
+        .map(
+          (n) => `
+      <div class="tl-node">
+        <div class="tl-card">
+          <div class="tl-head">
+            <span class="tl-chapter">${outline.type === 'character' || outline.type === 'bio' ? '序号' : '第'} ${n.chapter || '?'} ${outline.type === 'character' || outline.type === 'bio' ? '' : '章'}</span>
+            <span class="tl-title">${h(n.title)}</span>
+            <span class="tag">${h(NODE_STATUS_LABELS[n.status] || '计划中')}</span>
+            ${(n.characters || []).map((cid) => `<span class="tag">${h(nameOf(cid))}</span>`).join('')}
+          </div>
+          ${n.summary ? `<div class="tl-summary">${h(n.summary)}</div>` : ''}
+          ${n.detail ? `<div class="tl-detail">${h(truncate(n.detail, 800))}</div>` : ''}
+          ${n.location || n.time ? `<div class="hint" style="margin-top:6px">${n.location ? '地点：' + h(n.location) : ''}${n.location && n.time ? ' · ' : ''}${n.time ? '时间：' + h(n.time) : ''}</div>` : ''}
+          ${n.foreshadowing ? `<div class="tl-foreshadow">伏笔：${h(n.foreshadowing)}</div>` : ''}
+          <div class="tl-actions">
+            <button class="btn btn-sm btn-ai" data-node-expand="${n.id}">AI 扩写</button>
+            <button class="btn btn-sm btn-ai" data-node-trope="${n.id}">AI 桥段</button>
+            <button class="btn btn-sm btn-ai" data-node-foreshadow="${n.id}">AI 伏笔</button>
+            <button class="btn btn-sm" data-node-edit="${n.id}">编辑</button>
+            <button class="btn btn-sm btn-ghost" data-node-del="${n.id}">删除</button>
+          </div>
+        </div>
+      </div>`
+        )
+        .join('')
+    : `<div class="empty">
+        这本大纲还没有节点<br/>
+        <span style="font-size:12px">点击右上角「新增节点」，或用「AI 续写」自动生成</span>
+      </div>`;
+
+  $('#outlineBody').innerHTML = `<div class="timeline">${body}</div>`;
+
+  const findNode = (id) => (outline.nodes || []).find((n) => n.id === id);
+
+  $$('[data-node-edit]', $('#outlineBody')).forEach((b) => {
+    b.onclick = () => openNodeForm(outline, findNode(b.dataset.nodeEdit));
+  });
+  $$('[data-node-del]', $('#outlineBody')).forEach((b) => {
+    b.onclick = () => removeOutlineNode(outline, findNode(b.dataset.nodeDel));
+  });
+  $$('[data-node-expand]', $('#outlineBody')).forEach((b) => {
+    b.onclick = () => aiExpandNode(findNode(b.dataset.nodeExpand));
+  });
+  $$('[data-node-trope]', $('#outlineBody')).forEach((b) => {
+    b.onclick = () => aiGenerateTrope(findNode(b.dataset.nodeTrope), outline);
+  });
+  $$('[data-node-foreshadow]', $('#outlineBody')).forEach((b) => {
+    b.onclick = () => aiForeshadow(findNode(b.dataset.nodeForeshadow));
+  });
+}
+
+async function removeOutlineNode(outline, node) {
+  if (!node) return;
+  if (!(await confirmDialog(`确定删除节点「${node.title}」？`, '删除'))) return;
+  try {
+    await api(`/api/projects/${state.project.id}/outlines/${outline.id}/nodes/${node.id}`, 'DELETE');
+    outline.nodes = (outline.nodes || []).filter((n) => n.id !== node.id);
+    renderOutlineEditor(outline);
+    toast('已删除节点', 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+/* ---------------- 导图模式 ---------------- */
+
+function renderOutlineGraph(outline) {
+  const nodes = sortedOutlineNodes(outline);
+  if (!nodes.length) {
+    $('#outlineBody').innerHTML = `<div class="empty">
+      这本大纲还没有节点<br/>
+      <span style="font-size:12px">点击右上角「新增节点」，或用「AI 续写」自动生成</span>
+    </div>`;
+    return;
+  }
+
+  // 按章节 / 序号分组，章节纵向排列，节点挂在右侧
+  const groups = [];
+  const groupMap = new Map();
+  nodes.forEach((n) => {
+    const key = Number(n.chapter) || 0;
+    if (!groupMap.has(key)) {
+      const group = { chapter: key, nodes: [] };
+      groupMap.set(key, group);
+      groups.push(group);
+    }
+    groupMap.get(key).nodes.push(n);
+  });
+
+  const NODE_H = 40;
+  const NODE_GAP = 12;
+  const GROUP_GAP = 26;
+  const NODE_W = 230;
+  const GROUP_W = 150;
+  const ROOT_W = 180;
+  const ROOT_X = 40;
+  const GROUP_X = 330;
+  const NODE_X = 590;
+
+  let cursorY = 40;
+  groups.forEach((g) => {
+    g.height = Math.max(1, g.nodes.length) * (NODE_H + NODE_GAP) - NODE_GAP;
+    g.top = cursorY;
+    cursorY += g.height + GROUP_GAP;
+  });
+
+  const totalH = Math.max(cursorY + 40, 420);
+  const totalW = NODE_X + NODE_W + 60;
+  const rootY = totalH / 2;
+
+  const links = [];
+  const groupEls = [];
+  const nodeEls = [];
+  const isBioLike = outline.type === 'character' || outline.type === 'bio';
+
+  groups.forEach((g) => {
+    const gy = g.top + g.height / 2;
+    links.push(
+      `<path class="mm-link" d="M ${ROOT_X + ROOT_W} ${rootY} C ${(ROOT_X + ROOT_W + GROUP_X) / 2} ${rootY}, ${(ROOT_X + ROOT_W + GROUP_X) / 2} ${gy}, ${GROUP_X} ${gy}" />`
+    );
+    groupEls.push(`
+      <g class="mm-group">
+        <rect x="${GROUP_X}" y="${gy - 18}" width="${GROUP_W}" height="36" rx="18" />
+        <text x="${GROUP_X + GROUP_W / 2}" y="${gy + 5}" text-anchor="middle">${
+      g.chapter ? (isBioLike ? '序号 ' + g.chapter : '第 ' + g.chapter + ' 章') : '未分组'
+    }</text>
+      </g>`);
+
+    g.nodes.forEach((n, i) => {
+      const ny = g.top + i * (NODE_H + NODE_GAP);
+      const cy = ny + NODE_H / 2;
+      links.push(
+        `<path class="mm-link" d="M ${GROUP_X + GROUP_W} ${gy} C ${(GROUP_X + GROUP_W + NODE_X) / 2} ${gy}, ${(GROUP_X + GROUP_W + NODE_X) / 2} ${cy}, ${NODE_X} ${cy}" />`
+      );
+      nodeEls.push(`
+        <g class="mm-node" data-node="${n.id}">
+          <rect x="${NODE_X}" y="${ny}" width="${NODE_W}" height="${NODE_H}" rx="8" />
+          <text x="${NODE_X + 14}" y="${cy + 4}">${h(truncate(n.title, 15))}</text>
+        </g>`);
+    });
+  });
+
+  const rootEl = `
+    <g class="mm-root">
+      <rect x="${ROOT_X}" y="${rootY - 28}" width="${ROOT_W}" height="56" rx="10" />
+      <text x="${ROOT_X + ROOT_W / 2}" y="${rootY + 5}" text-anchor="middle">${h(truncate(outline.title, 10))}</text>
+    </g>`;
+
+  $('#outlineBody').innerHTML = `
+    <div class="mindmap-wrap" id="mmWrap">
+      <svg id="mmSvg" viewBox="0 0 ${totalW} ${totalH}" preserveAspectRatio="xMidYMid meet">
+        <g id="mmCanvas">
+          ${links.join('')}
+          ${rootEl}
+          ${groupEls.join('')}
+          ${nodeEls.join('')}
+        </g>
+      </svg>
+      <div class="mindmap-hint">滚轮缩放 · 拖拽平移 · 点击节点编辑</div>
+    </div>`;
+
+  $$('.mm-node', $('#outlineBody')).forEach((el) => {
+    el.onclick = () => openNodeForm(outline, (outline.nodes || []).find((n) => n.id === el.dataset.node));
+  });
+
+  const svg = $('#mmSvg');
+  const canvas = $('#mmCanvas');
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  const apply = () => canvas.setAttribute('transform', `translate(${tx},${ty}) scale(${scale})`);
+
+  svg.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const rect = svg.getBoundingClientRect();
+      const mx = (e.clientX - rect.left) * (totalW / rect.width);
+      const my = (e.clientY - rect.top) * (totalH / rect.height);
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const next = Math.min(2.5, Math.max(0.4, scale * factor));
+      tx = mx - (mx - tx) * (next / scale);
+      ty = my - (my - ty) * (next / scale);
+      scale = next;
+      apply();
+    },
+    { passive: false }
+  );
+
+  svg.style.cursor = 'grab';
+  svg.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.mm-node')) return;
+    dragging = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    svg.style.cursor = 'grabbing';
+  });
+
+  if (outlineGraphDrag) window.removeEventListener('mousemove', outlineGraphDrag);
+  outlineGraphDrag = (e) => {
+    if (!dragging) return;
+    const rect = svg.getBoundingClientRect();
+    tx += (e.clientX - lastX) * (totalW / rect.width);
+    ty += (e.clientY - lastY) * (totalH / rect.height);
+    lastX = e.clientX;
+    lastY = e.clientY;
+    apply();
+  };
+  window.addEventListener('mousemove', outlineGraphDrag);
+  window.addEventListener('mouseup', () => {
+    dragging = false;
+    svg.style.cursor = 'grab';
+  });
+}
+
+/* ---------------- 大纲设置 ---------------- */
+
+function openOutlineForm(outline) {
+  const editing = Boolean(outline);
+  const o = outline || {};
+  const { root, close } = openModal({
+    title: editing ? '大纲设置' : '新建大纲',
+    body: `
+      <div class="field"><label>大纲名称 *</label><input class="input" id="olTitle" value="${h(o.title || '')}" placeholder="例如：人物大纲 / 第一卷细纲" /></div>
+      <div class="field"><label>大纲类型</label>
+        <select class="select" id="olType">
+          ${OUTLINE_TYPE_ORDER.map(
+            (t) => `<option value="${t}" ${(o.type || 'custom') === t ? 'selected' : ''}>${OUTLINE_TYPE_LABELS[t]}</option>`
+          ).join('')}
+        </select>
+      </div>
+      <div class="field"><label>说明</label><textarea class="textarea" id="olDesc" style="min-height:80px">${h(o.description || '')}</textarea></div>`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="olSave">保存</button>`
+  });
+
+  $('#olSave', root).onclick = async () => {
+    const title = $('#olTitle', root).value.trim();
+    if (!title) return toast('请填写大纲名称', 'error');
+    const body = {
+      title,
+      type: $('#olType', root).value,
+      description: $('#olDesc', root).value
+    };
+    try {
+      if (editing) {
+        const updated = await api(`/api/projects/${state.project.id}/outlines/${outline.id}`, 'PUT', body);
+        Object.assign(outline, updated);
+        close();
+        renderOutline();
+      } else {
+        const created = await api(`/api/projects/${state.project.id}/outlines`, 'POST', body);
+        state.project.outlines.push(created);
+        close();
+        outlineState.outlineId = created.id;
+        outlineState.mode = 'list';
+        renderOutline();
+      }
+      toast('已保存', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
   };
 }

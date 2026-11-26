@@ -349,6 +349,103 @@
 }
 
 /* ============================================================
+ * 五、多本大纲
+ * ============================================================ */
+
+.outline-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+.outline-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  cursor: pointer;
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.outline-card:hover {
+  border-color: #bfdbfe;
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
+}
+.outline-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.outline-type {
+  font-size: 11px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 1px 8px;
+  border-radius: 20px;
+}
+.outline-count { font-size: 11px; color: var(--text-3); }
+.outline-card h3 { font-size: 15px; margin: 10px 0 6px; }
+.outline-card p {
+  font-size: 13px;
+  color: var(--text-2);
+  margin: 0 0 12px;
+  flex: 1;
+  min-height: 38px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.outline-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.outline-card-actions { display: flex; gap: 4px; }
+
+.outline-editor-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.outline-editor-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 180px;
+}
+.outline-editor-title h1 { font-size: 18px; margin: 0; }
+.outline-editor-head .page-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* 关系列表：主信息 + 悬浮删除按钮 */
+.rel-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rel-item-main { flex: 1; min-width: 0; }
+.rel-del {
+  opacity: 0;
+  transition: opacity .15s;
+  flex: none;
+}
+.rel-item:hover .rel-del { opacity: 1; }
+
+/* ============================================================
  * 响应式
  * ============================================================ */
 

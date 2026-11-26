@@ -228,63 +228,29 @@ app.delete('/api/projects/:id/relations/:rid', (req, res) => {
   ok(res, { id: req.params.rid });
 });
 
-/* ------------------------------ 时间线 ------------------------------ */
+/* ------------------------------ 大纲 ------------------------------ */
 
-// 新增剧情节点
-app.post('/api/projects/:id/timeline', (req, res) => {
-  const project = store.readProject(req.params.id);
-  if (!project) return fail(res, 404, '项目不存在');
-  const node = normalizeNode(req.body, project);
-  project.timeline.push(node);
-  store.writeProject(project);
-  ok(res, node);
-});
+// 大纲类型预设，仅用于校验；前端可展示更友好的名称
+const OUTLINE_TYPES = ['master', 'plot', 'detail', 'character', 'bio', 'setting', 'custom'];
 
-// 批量新增剧情节点（感情线、续写、碎片整理使用）
-app.post('/api/projects/:id/timeline/batch', (req, res) => {
-  const project = store.readProject(req.params.id);
-  if (!project) return fail(res, 404, '项目不存在');
-  const list = Array.isArray(req.body.nodes) ? req.body.nodes : [];
-  const created = [];
-  list.forEach((n) => {
-    const node = normalizeNode(n, project);
-    project.timeline.push(node);
-    created.push(node);
-  });
-  store.writeProject(project);
-  ok(res, created);
-});
-
-// 更新剧情节点
-app.put('/api/projects/:id/timeline/:nid', (req, res) => {
-  const project = store.readProject(req.params.id);
-  if (!project) return fail(res, 404, '项目不存在');
-  const node = project.timeline.find((n) => n.id === req.params.nid);
-  if (!node) return fail(res, 404, '节点不存在');
-  ['title', 'summary', 'detail', 'location', 'time', 'foreshadowing', 'status'].forEach((f) => {
-    if (typeof req.body[f] === 'string') node[f] = req.body[f];
-  });
-  if (req.body.chapter !== undefined && !Number.isNaN(Number(req.body.chapter))) {
-    node.chapter = Number(req.body.chapter);
-  }
-  if (Array.isArray(req.body.characters)) node.characters = req.body.characters;
-  store.writeProject(project);
-  ok(res, node);
-});
-
-// 删除剧情节点
-app.delete('/api/projects/:id/timeline/:nid', (req, res) => {
-  const project = store.readProject(req.params.id);
-  if (!project) return fail(res, 404, '项目不存在');
-  project.timeline = project.timeline.filter((n) => n.id !== req.params.nid);
-  store.writeProject(project);
-  ok(res, { id: req.params.nid });
-});
-
-/** 统一整理节点字段；章节号缺省时追加到末尾 */
-function normalizeNode(raw, project) {
+function normalizeOutline(raw) {
   const body = raw || {};
-  const maxChapter = (project.timeline || []).reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
+  const now = new Date().toISOString();
+  return {
+    id: store.genId('ol'),
+    type: OUTLINE_TYPES.includes(body.type) ? body.type : 'custom',
+    title: body.title || '未命名大纲',
+    description: body.description || '',
+    nodes: [],
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+/** 统一整理大纲节点字段；章节号缺省时追加到当前大纲末尾 */
+function normalizeOutlineNode(raw, nodes) {
+  const body = raw || {};
+  const maxChapter = (nodes || []).reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
   return {
     id: store.genId('node'),
     title: body.title || '未命名节点',
@@ -298,6 +264,118 @@ function normalizeNode(raw, project) {
     status: body.status || 'planned'
   };
 }
+
+function findOutline(project, oid) {
+  return (project.outlines || []).find((o) => o.id === oid);
+}
+
+// 大纲列表
+app.get('/api/projects/:id/outlines', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  ok(res, project.outlines || []);
+});
+
+// 新建大纲
+app.post('/api/projects/:id/outlines', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const outline = normalizeOutline(req.body);
+  project.outlines.push(outline);
+  store.writeProject(project);
+  ok(res, outline);
+});
+
+// 更新大纲本身（标题、类型、说明）
+app.put('/api/projects/:id/outlines/:oid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const outline = findOutline(project, req.params.oid);
+  if (!outline) return fail(res, 404, '大纲不存在');
+  const body = req.body || {};
+  if (typeof body.title === 'string' && body.title.trim()) outline.title = body.title.trim();
+  if (typeof body.description === 'string') outline.description = body.description;
+  if (OUTLINE_TYPES.includes(body.type)) outline.type = body.type;
+  outline.updatedAt = new Date().toISOString();
+  store.writeProject(project);
+  ok(res, outline);
+});
+
+// 删除大纲（至少保留一本）
+app.delete('/api/projects/:id/outlines/:oid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  if ((project.outlines || []).length <= 1) {
+    return fail(res, 400, '至少需要保留一本大纲');
+  }
+  project.outlines = project.outlines.filter((o) => o.id !== req.params.oid);
+  store.writeProject(project);
+  ok(res, { id: req.params.oid });
+});
+
+// 新增大纲节点
+app.post('/api/projects/:id/outlines/:oid/nodes', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const outline = findOutline(project, req.params.oid);
+  if (!outline) return fail(res, 404, '大纲不存在');
+  const node = normalizeOutlineNode(req.body, outline.nodes);
+  outline.nodes.push(node);
+  outline.updatedAt = new Date().toISOString();
+  store.writeProject(project);
+  ok(res, node);
+});
+
+// 批量新增大纲节点（AI 感情线、续写、碎片整理使用）
+app.post('/api/projects/:id/outlines/:oid/nodes/batch', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const outline = findOutline(project, req.params.oid);
+  if (!outline) return fail(res, 404, '大纲不存在');
+  const list = Array.isArray(req.body.nodes) ? req.body.nodes : [];
+  const created = [];
+  list.forEach((n) => {
+    const node = normalizeOutlineNode(n, outline.nodes);
+    outline.nodes.push(node);
+    created.push(node);
+  });
+  outline.updatedAt = new Date().toISOString();
+  store.writeProject(project);
+  ok(res, created);
+});
+
+// 更新大纲节点（所有字段均可修改）
+app.put('/api/projects/:id/outlines/:oid/nodes/:nid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const outline = findOutline(project, req.params.oid);
+  if (!outline) return fail(res, 404, '大纲不存在');
+  const node = (outline.nodes || []).find((n) => n.id === req.params.nid);
+  if (!node) return fail(res, 404, '节点不存在');
+  const body = req.body || {};
+  ['title', 'summary', 'detail', 'location', 'time', 'foreshadowing', 'status'].forEach((f) => {
+    if (typeof body[f] === 'string') node[f] = body[f];
+  });
+  if (body.chapter !== undefined && !Number.isNaN(Number(body.chapter))) {
+    node.chapter = Number(body.chapter);
+  }
+  if (Array.isArray(body.characters)) node.characters = body.characters;
+  outline.updatedAt = new Date().toISOString();
+  store.writeProject(project);
+  ok(res, node);
+});
+
+// 删除大纲节点
+app.delete('/api/projects/:id/outlines/:oid/nodes/:nid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const outline = findOutline(project, req.params.oid);
+  if (!outline) return fail(res, 404, '大纲不存在');
+  outline.nodes = (outline.nodes || []).filter((n) => n.id !== req.params.nid);
+  outline.updatedAt = new Date().toISOString();
+  store.writeProject(project);
+  ok(res, { id: req.params.nid });
+});
 
 /* ======================================================================
  * 章节接口（正文写作）
