@@ -190,11 +190,13 @@ async function loadProjects() {
 function bindGlobalEvents() {
   $('#btnNewProject').onclick = () => openProjectForm();
   $('#btnGuide').onclick = openGuide;
+  $('#btnAssistant').onclick = () => (window.Assistant ? window.Assistant.toggle() : null);
   $('#btnTheme').onclick = toggleTheme;
   $('#btnAiSettings').onclick = openAiSettings;
   $('#btnBackProjects').onclick = () => {
     // 写作页可能还有未保存的正文，先落盘再离开
     if (state.view === 'writing' && window.WritingView) window.WritingView.flush();
+    if (window.Assistant) window.Assistant.close();
     state.project = null;
     state.guideReturn = null;
     $('#viewGuide').classList.add('hidden');
@@ -377,6 +379,8 @@ async function openProject(id) {
   state.selectedRelationId = null;
   // 角色搜索是项目内的临时状态，切换项目时清空
   state.charQuery = '';
+  // 助手抽屉里的问答绑定上一本书，换项目时关掉
+  if (window.Assistant) window.Assistant.close();
   state.view = 'overview';
   $('#viewProjects').classList.add('hidden');
   $('#viewProject').classList.remove('hidden');
@@ -409,7 +413,8 @@ function renderCurrentView() {
     writing: typeof renderWriting === 'function' ? renderWriting : null,
     characters: typeof renderCharacters === 'function' ? renderCharacters : null,
     relations: typeof renderRelations === 'function' ? renderRelations : null,
-    world: typeof renderWorld === 'function' ? renderWorld : null
+    world: typeof renderWorld === 'function' ? renderWorld : null,
+    map: typeof renderMap === 'function' ? renderMap : null
   };
   Object.keys(renderers).forEach((v) => {
     const el = $('#tab' + v.charAt(0).toUpperCase() + v.slice(1));
@@ -1799,11 +1804,11 @@ function openAIPanel(opts) {
 }
 
 /** 流式生成：读取 SSE */
-async function streamGenerate(scene, input, context, onDelta) {
+async function streamGenerate(scene, input, context, onDelta, options) {
   const res = await fetch('/api/ai/generate/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scene, input, context })
+    body: JSON.stringify({ scene, input, context, options })
   });
   if (!res.ok) {
     let msg = '请求失败';
@@ -1988,7 +1993,19 @@ function projectContext() {
           summary: n.summary,
           foreshadowing: n.foreshadowing
         }))
-    }))
+    })),
+    // 地图只带势力/区域/据点名称，图片不进入文本上下文
+    maps: (p.maps || []).map((m) => ({
+      name: m.name,
+      factions: (m.factions || []).map((f) => f.name),
+      regions: (m.regions || []).map((r) => r.name),
+      markers: (m.markers || []).map((x) => x.name)
+    })),
+    chapters: (p.chapters || [])
+      .slice()
+      .sort((a, b) => (a.chapter || 0) - (b.chapter || 0))
+      .slice(0, 20)
+      .map((c) => ({ chapter: c.chapter, title: c.title, summary: c.summary }))
   };
 }
 

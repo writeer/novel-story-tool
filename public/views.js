@@ -1601,3 +1601,683 @@ function openChapterGroupForm(outline, chapter, nodes) {
     }
   };
 }
+
+/* ============================================================
+ * 四、简易势力地图
+ * 坐标统一用百分比存储（0-100），底图换尺寸时标记不会错位
+ * ============================================================ */
+
+const MAP_FACTION_COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16'];
+const mapState = { mapId: null, mode: 'select', factionId: null, draft: null };
+
+function currentMap() {
+  const maps = state.project.maps || [];
+  let map = maps.find((m) => m.id === mapState.mapId);
+  if (!map) {
+    map = maps[0] || null;
+    mapState.mapId = map ? map.id : null;
+  }
+  return map;
+}
+
+function mapFaction(map, id) {
+  return ((map && map.factions) || []).find((f) => f.id === id) || null;
+}
+
+async function saveMap(map, patch) {
+  const updated = await api(`/api/projects/${state.project.id}/maps/${map.id}`, 'PUT', patch);
+  const idx = (state.project.maps || []).findIndex((m) => m.id === map.id);
+  if (idx >= 0) state.project.maps[idx] = updated;
+  return updated;
+}
+
+function renderMap() {
+  const maps = state.project.maps || [];
+  const map = currentMap();
+
+  if (!map) {
+    $('#tabMap').innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">地图</h1>
+          <p class="page-sub">上传一张底图，标出势力范围与据点，让 AI 帮你梳理势力格局</p>
+        </div>
+        <div class="page-actions"><button class="btn btn-primary" id="mapAddEmpty">新建地图</button></div>
+      </div>
+      <div class="empty">还没有地图，点击「新建地图」开始</div>`;
+    $('#mapAddEmpty').onclick = () => createMap();
+    return;
+  }
+
+  const factions = map.factions || [];
+  const active = mapFaction(map, mapState.factionId);
+
+  $('#tabMap').innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">地图</h1>
+        <p class="page-sub">底图 + 势力范围 + 据点；可让 AI 识图给出势力分配建议</p>
+      </div>
+      <div class="page-actions">
+        <select class="select" id="mapSelect">
+          ${maps.map((m) => `<option value="${m.id}" ${m.id === map.id ? 'selected' : ''}>${h(m.name)}</option>`).join('')}
+        </select>
+        <button class="btn" id="mapAdd">新建地图</button>
+        <button class="btn" id="mapUpload">上传底图</button>
+        <button class="btn btn-ai" id="mapAnalyze">AI 识图分析势力</button>
+        <button class="btn btn-ghost" id="mapDelete">删除地图</button>
+      </div>
+    </div>
+
+    <div class="map-layout">
+      <aside class="map-side">
+        <div class="panel">
+          <div class="panel-title">
+            <span>势力</span>
+            <button class="btn btn-sm" id="mapFactionAdd">+ 势力</button>
+          </div>
+          <div class="map-factions" id="mapFactions">
+            ${
+              factions.length
+                ? factions
+                    .map(
+                      (f) => `
+              <div class="map-faction ${mapState.factionId === f.id ? 'active' : ''}" data-faction="${f.id}">
+                <span class="dot" style="background:${h(f.color || '#94a3b8')}"></span>
+                <span class="name">${h(f.name)}</span>
+                <span class="ops">
+                  <button class="volume-act" data-faction-edit="${f.id}">设置</button>
+                  <button class="volume-act" data-faction-del="${f.id}">删除</button>
+                </span>
+              </div>`
+                    )
+                    .join('')
+                : '<p class="hint" style="margin:0">还没有势力，点「+ 势力」添加</p>'
+            }
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">操作</div>
+          <div class="map-modes">
+            <button class="chip ${mapState.mode === 'select' ? 'active' : ''}" data-mode="select">选择</button>
+            <button class="chip ${mapState.mode === 'marker' ? 'active' : ''}" data-mode="marker">加据点</button>
+            <button class="chip ${mapState.mode === 'region' ? 'active' : ''}" data-mode="region">画区域</button>
+          </div>
+          <p class="hint" style="margin:8px 0 0">
+            ${mapState.mode === 'marker' ? '在地图上单击放置据点' : mapState.mode === 'region' ? '在地图上按住拖拽框出一块区域' : '点击地图上的标记或区域可编辑'}
+            ${active ? `<br/>当前势力：<b style="color:${h(active.color || '#64748b')}">${h(active.name)}</b>` : '<br/>先在左侧选一个势力'}
+          </p>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">据点 <span class="hint">${(map.markers || []).length}</span></div>
+          <div class="map-marker-list">
+            ${
+              (map.markers || []).length
+                ? map.markers
+                    .map((m) => {
+                      const f = mapFaction(map, m.factionId);
+                      return `<div class="map-marker-item" data-marker="${m.id}">
+                        <span class="dot" style="background:${h((f && f.color) || '#94a3b8')}"></span>
+                        <span>${h(m.name)}</span>
+                      </div>`;
+                    })
+                    .join('')
+                : '<p class="hint" style="margin:0">暂无据点</p>'
+            }
+          </div>
+        </div>
+
+        ${map.analysis ? `<div class="panel"><div class="panel-title">AI 势力分析</div><div class="map-analysis">${h(map.analysis)}</div></div>` : ''}
+      </aside>
+
+      <section class="map-main">
+        ${
+          map.image
+            ? `<div class="map-canvas" id="mapCanvas" data-mode="${mapState.mode}">
+                 <img class="map-image" src="/api/projects/${state.project.id}/maps/${map.id}/image?v=${map.imageVersion || 0}" alt="地图底图" />
+                 <svg class="map-overlay" viewBox="0 0 100 100" preserveAspectRatio="none">
+                   ${(map.regions || [])
+                     .map((r) => {
+                       const f = mapFaction(map, r.factionId);
+                       const color = (f && f.color) || '#94a3b8';
+                       return `<g class="map-region" data-region="${r.id}">
+                         <rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="${color}" fill-opacity="0.22" stroke="${color}" stroke-width="0.3" />
+                       </g>`;
+                     })
+                     .join('')}
+                   <rect class="map-draft hidden" id="mapDraft" x="0" y="0" width="0" height="0" />
+                 </svg>
+                 ${(map.markers || [])
+                   .map((m) => {
+                     const f = mapFaction(map, m.factionId);
+                     return `<button class="map-pin ${mapState.factionId && m.factionId === mapState.factionId ? 'active' : ''}"
+                       data-marker="${m.id}" style="left:${m.x}%;top:${m.y}%;border-color:${h((f && f.color) || '#94a3b8')}"
+                       title="${h(m.name)}"><span style="background:${h((f && f.color) || '#94a3b8')}"></span>${h(m.name)}</button>`;
+                   })
+                   .join('')}
+               </div>`
+            : `<div class="map-empty">
+                 <p>还没有底图。上传一张世界地图、城市平面图或手绘图即可开始。</p>
+                 <button class="btn btn-primary" id="mapUploadEmpty">上传底图</button>
+                 <p class="hint">支持 PNG / JPG / WEBP / GIF，不超过 8MB</p>
+               </div>`
+        }
+      </section>
+    </div>`;
+
+  bindMapEvents(map);
+}
+
+function bindMapEvents(map) {
+  $('#mapSelect').onchange = (e) => {
+    mapState.mapId = e.target.value;
+    mapState.factionId = null;
+    renderMap();
+  };
+  $('#mapAdd').onclick = () => createMap();
+  $('#mapDelete').onclick = () => deleteMap(map);
+  const upload = () => pickMapImage(map);
+  $('#mapUpload').onclick = upload;
+  if ($('#mapUploadEmpty')) $('#mapUploadEmpty').onclick = upload;
+  $('#mapAnalyze').onclick = () => analyzeMapWithAI(map);
+
+  $('#mapFactionAdd').onclick = () => openFactionForm(map, null);
+
+  $$('[data-faction]').forEach((el) => {
+    el.onclick = (e) => {
+      if (e.target.closest('[data-faction-edit]') || e.target.closest('[data-faction-del]')) return;
+      mapState.factionId = mapState.factionId === el.dataset.faction ? null : el.dataset.faction;
+      renderMap();
+    };
+  });
+  $$('[data-faction-edit]').forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      openFactionForm(map, mapFaction(map, b.dataset.factionEdit));
+    };
+  });
+  $$('[data-faction-del]').forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      await removeFaction(map, b.dataset.factionDel);
+    };
+  });
+
+  $$('.map-modes .chip').forEach((b) => {
+    b.onclick = () => {
+      mapState.mode = b.dataset.mode;
+      renderMap();
+    };
+  });
+
+  const canvas = $('#mapCanvas');
+  if (!canvas) return;
+
+  // 选择模式：点标记/区域进入编辑；其他模式：点击/拖拽创建
+  canvas.onclick = (e) => {
+    if (e.target.closest('.map-pin')) return;
+    if (e.target.closest('.map-region')) {
+      const id = e.target.closest('.map-region').dataset.region;
+      openRegionForm(map, (map.regions || []).find((r) => r.id === id));
+      return;
+    }
+    if (mapState.mode === 'marker') {
+      const pos = canvasPercent(e, canvas);
+      if (pos) openMarkerForm(map, null, pos);
+    }
+  };
+
+  $$('.map-pin').forEach((pin) => {
+    pin.onclick = (e) => {
+      e.stopPropagation();
+      if (mapState.mode === 'select') {
+        const m = (map.markers || []).find((x) => x.id === pin.dataset.marker);
+        if (m) openMarkerForm(map, m);
+      }
+    };
+  });
+
+  canvas.onmousedown = (e) => {
+    if (mapState.mode !== 'region') return;
+    if (e.target.closest('.map-pin')) return;
+    const start = canvasPercent(e, canvas);
+    if (!start) return;
+    mapState.draft = { start, rect: null };
+    const draft = $('#mapDraft');
+    canvas.onmousemove = (ev) => {
+      const cur = canvasPercent(ev, canvas);
+      if (!mapState.draft || !cur || !draft) return;
+      const rect = normalizeRect(mapState.draft.start, cur);
+      mapState.draft.rect = rect;
+      draft.setAttribute('x', rect.x);
+      draft.setAttribute('y', rect.y);
+      draft.setAttribute('width', rect.w);
+      draft.setAttribute('height', rect.h);
+      draft.classList.remove('hidden');
+    };
+    canvas.onmouseup = () => {
+      canvas.onmousemove = null;
+      canvas.onmouseup = null;
+      const rect = mapState.draft && mapState.draft.rect;
+      mapState.draft = null;
+      if (draft) draft.classList.add('hidden');
+      if (rect && rect.w > 2 && rect.h > 2) openRegionForm(map, null, rect);
+    };
+  };
+}
+
+/** 计算鼠标在地图上的百分比坐标 */
+function canvasPercent(e, canvas) {
+  const box = canvas.getBoundingClientRect();
+  if (!box.width || !box.height) return null;
+  return {
+    x: Math.min(100, Math.max(0, ((e.clientX - box.left) / box.width) * 100)),
+    y: Math.min(100, Math.max(0, ((e.clientY - box.top) / box.height) * 100))
+  };
+}
+
+function normalizeRect(a, b) {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return {
+    x: Number(x.toFixed(2)),
+    y: Number(y.toFixed(2)),
+    w: Number(Math.abs(a.x - b.x).toFixed(2)),
+    h: Number(Math.abs(a.y - b.y).toFixed(2))
+  };
+}
+
+async function createMap() {
+  try {
+    const map = await api(`/api/projects/${state.project.id}/maps`, 'POST', {});
+    if (!Array.isArray(state.project.maps)) state.project.maps = [];
+    state.project.maps.push(map);
+    mapState.mapId = map.id;
+    mapState.mode = 'select';
+    mapState.factionId = null;
+    renderMap();
+    toast('地图已创建，先上传一张底图', 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+async function deleteMap(map) {
+  if (!(await confirmDialog(`删除地图「${map.name}」及其势力、区域、据点？`, '删除'))) return;
+  try {
+    await api(`/api/projects/${state.project.id}/maps/${map.id}`, 'DELETE');
+    state.project.maps = (state.project.maps || []).filter((m) => m.id !== map.id);
+    mapState.mapId = null;
+    renderMap();
+    toast('已删除地图', 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+/** 选图片后在浏览器端读成 dataURL 提交，后端落盘为文件 */
+function pickMapImage(map) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.onchange = async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) return toast('图片不能超过 8MB，请压缩后再上传', 'error');
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const updated = await api(`/api/projects/${state.project.id}/maps/${map.id}/image`, 'POST', {
+          dataUrl: reader.result
+        });
+        const idx = (state.project.maps || []).findIndex((m) => m.id === map.id);
+        if (idx >= 0) state.project.maps[idx] = updated;
+        renderMap();
+        toast('底图已上传', 'success');
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+  input.click();
+}
+
+function openFactionForm(map, faction) {
+  const editing = Boolean(faction);
+  const f = faction || {};
+  const color = f.color || MAP_FACTION_COLORS[(map.factions || []).length % MAP_FACTION_COLORS.length];
+  const { root, close } = openModal({
+    title: editing ? '编辑势力' : '新增势力',
+    body: `
+      <div class="field"><label>势力名称 *</label><input class="input" id="fName" value="${h(f.name || '')}" placeholder="例如：北境王庭" /></div>
+      <div class="field"><label>代表色</label>
+        <div class="color-row" id="fColors">
+          ${MAP_FACTION_COLORS.map(
+            (c) => `<button class="color-dot ${c === color ? 'active' : ''}" data-color="${c}" style="background:${c}"></button>`
+          ).join('')}
+        </div>
+      </div>
+      <div class="field"><label>说明</label><textarea class="textarea" id="fNote" style="min-height:64px">${h(f.note || '')}</textarea></div>`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="fSave">保存</button>`
+  });
+  let picked = color;
+  $$('#fColors .color-dot', root).forEach((b) => {
+    b.onclick = () => {
+      picked = b.dataset.color;
+      $$('#fColors .color-dot', root).forEach((x) => x.classList.toggle('active', x === b));
+    };
+  });
+  $('#fSave', root).onclick = async () => {
+    const name = $('#fName', root).value.trim();
+    if (!name) return toast('请填写势力名称', 'error');
+    const factions = [...(map.factions || [])];
+    if (editing) {
+      const item = factions.find((x) => x.id === f.id);
+      if (item) Object.assign(item, { name, color: picked, note: $('#fNote', root).value.trim() });
+    } else {
+      factions.push({ id: `fac-${Date.now().toString(36)}`, name, color: picked, note: $('#fNote', root).value.trim() });
+    }
+    try {
+      await saveMap(map, { factions });
+      close();
+      renderMap();
+      toast(editing ? '势力已更新' : '势力已添加', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
+async function removeFaction(map, id) {
+  const f = mapFaction(map, id);
+  if (!f) return;
+  if (!(await confirmDialog(`删除势力「${f.name}」？其区域与据点会保留但不再归属任何势力。`, '删除'))) return;
+  try {
+    const factions = (map.factions || []).filter((x) => x.id !== id);
+    await saveMap(map, { factions });
+    if (mapState.factionId === id) mapState.factionId = null;
+    renderMap();
+    toast('已删除势力', 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+function openMarkerForm(map, marker, pos) {
+  const editing = Boolean(marker);
+  const m = marker || {};
+  const factions = map.factions || [];
+  const { root, close } = openModal({
+    title: editing ? '编辑据点' : '新增据点',
+    body: `
+      <div class="field"><label>据点名称 *</label><input class="input" id="mkName" value="${h(m.name || '')}" placeholder="例如：黑石关" /></div>
+      <div class="field"><label>所属势力</label>
+        <select class="select" id="mkFaction">
+          <option value="">未归属</option>
+          ${factions.map((f) => `<option value="${f.id}" ${m.factionId === f.id ? 'selected' : ''}>${h(f.name)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field"><label>备注</label><input class="input" id="mkNote" value="${h(m.note || '')}" placeholder="可选" /></div>`,
+    footer: editing
+      ? `<button class="btn btn-danger" id="mkDel">删除</button><button class="btn" data-close>取消</button><button class="btn btn-primary" id="mkSave">保存</button>`
+      : `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="mkSave">添加</button>`
+  });
+
+  if (editing) {
+    $('#mkDel', root).onclick = async () => {
+      try {
+        const markers = (map.markers || []).filter((x) => x.id !== marker.id);
+        await saveMap(map, { markers });
+        close();
+        renderMap();
+        toast('据点已删除', 'success');
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
+  }
+
+  $('#mkSave', root).onclick = async () => {
+    const name = $('#mkName', root).value.trim();
+    if (!name) return toast('请填写据点名称', 'error');
+    const markers = [...(map.markers || [])];
+    const payload = {
+      name,
+      factionId: $('#mkFaction', root).value || null,
+      note: $('#mkNote', root).value.trim()
+    };
+    if (editing) {
+      const item = markers.find((x) => x.id === marker.id);
+      if (item) Object.assign(item, payload);
+    } else {
+      markers.push({
+        id: `mk-${Date.now().toString(36)}`,
+        ...payload,
+        x: Number(pos.x.toFixed(2)),
+        y: Number(pos.y.toFixed(2))
+      });
+    }
+    try {
+      await saveMap(map, { markers });
+      close();
+      renderMap();
+      toast(editing ? '据点已更新' : '据点已添加', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
+function openRegionForm(map, region, rect) {
+  const editing = Boolean(region);
+  const r = region || rect || {};
+  const factions = map.factions || [];
+  const { root, close } = openModal({
+    title: editing ? '编辑区域' : '新增区域',
+    body: `
+      <div class="field"><label>区域名称 *</label><input class="input" id="rgName" value="${h(r.name || '')}" placeholder="例如：北境雪原" /></div>
+      <div class="field"><label>归属势力</label>
+        <select class="select" id="rgFaction">
+          <option value="">未归属</option>
+          ${factions.map((f) => `<option value="${f.id}" ${r.factionId === f.id ? 'selected' : ''}>${h(f.name)}</option>`).join('')}
+        </select>
+      </div>`,
+    footer: editing
+      ? `<button class="btn btn-danger" id="rgDel">删除</button><button class="btn" data-close>取消</button><button class="btn btn-primary" id="rgSave">保存</button>`
+      : `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="rgSave">添加</button>`
+  });
+
+  if (editing) {
+    $('#rgDel', root).onclick = async () => {
+      try {
+        const regions = (map.regions || []).filter((x) => x.id !== region.id);
+        await saveMap(map, { regions });
+        close();
+        renderMap();
+        toast('区域已删除', 'success');
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
+  }
+
+  $('#rgSave', root).onclick = async () => {
+    const name = $('#rgName', root).value.trim();
+    if (!name) return toast('请填写区域名称', 'error');
+    const regions = [...(map.regions || [])];
+    const payload = { name, factionId: $('#rgFaction', root).value || null };
+    if (editing) {
+      const item = regions.find((x) => x.id === region.id);
+      if (item) Object.assign(item, payload);
+    } else {
+      regions.push({ id: `rg-${Date.now().toString(36)}`, ...payload, x: r.x, y: r.y, w: r.w, h: r.h });
+    }
+    try {
+      await saveMap(map, { regions });
+      close();
+      renderMap();
+      toast(editing ? '区域已更新' : '区域已添加', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
+/** 把底图读成 dataURL，并缩到 1024px 内，避免识图请求过大 */
+async function mapImageDataUrl(map, maxSize = 1024) {
+  const res = await fetch(`/api/projects/${state.project.id}/maps/${map.id}/image?v=${map.imageVersion || 0}`);
+  if (!res.ok) throw new Error('底图读取失败，请重新上传');
+  const blob = await res.blob();
+  const bitmap = await createImageBitmap(blob);
+  const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.82);
+}
+
+async function analyzeMapWithAI(map) {
+  if (!map.image) return toast('请先上传地图底图', 'error');
+  const input = await new Promise((resolve) => {
+    const { root, close } = openModal({
+      title: 'AI 识图分析势力',
+      body: `
+        <div class="field"><label>分析要求（可留空）</label>
+          <textarea class="textarea" id="maInput" style="min-height:80px" placeholder="例如：按山脉与河流划分三大势力的边界，并指出冲突最激烈的位置"></textarea>
+        </div>
+        <p class="hint">会把你上传的底图与当前势力、区域、据点一起交给模型；模型不支持图像时会退化为按文字设定分析。</p>`,
+      footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="maRun">开始分析</button>`
+    });
+    $('#maRun', root).onclick = () => {
+      const v = $('#maInput', root).value.trim();
+      close();
+      resolve(v);
+    };
+  });
+
+  toast('正在读取底图并分析…');
+  let imageDataUrl = '';
+  try {
+    imageDataUrl = await mapImageDataUrl(map);
+  } catch (e) {
+    toast(e.message, 'error');
+    return;
+  }
+
+  const context = {
+    ...projectContext(),
+    map: {
+      name: map.name,
+      factions: (map.factions || []).map((f) => ({ name: f.name, note: f.note })),
+      regions: (map.regions || []).map((r) => ({
+        name: r.name,
+        faction: (mapFaction(map, r.factionId) || {}).name || '未归属'
+      })),
+      markers: (map.markers || []).map((m) => ({
+        name: m.name,
+        faction: (mapFaction(map, m.factionId) || {}).name || '未归属'
+      }))
+    }
+  };
+
+  try {
+    const payload = {
+      scene: 'map_analyze',
+      input: input || '请分析这张地图的地理格局，给出势力分配建议。',
+      context,
+      options: { images: [imageDataUrl], maxTokens: 2000 }
+    };
+    let data;
+    try {
+      data = await api('/api/ai/generate', 'POST', payload);
+    } catch (e) {
+      // 部分模型不支持图像输入：退化为纯文字分析，并明确告知用户
+      const msg = String(e.message || '');
+      if (!/image|图片|vision|400/i.test(msg)) throw e;
+      toast('当前模型不接受图像输入，已改为按文字设定分析');
+      data = await api('/api/ai/generate', 'POST', {
+        ...payload,
+        input: `${payload.input}\n\n注意：当前模型无法读取地图图像，请只基于文字设定分析。`,
+        options: { maxTokens: 2000 }
+      });
+    }
+    showMapAnalysis(map, data);
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+function showMapAnalysis(map, data) {
+  const parsed = data.parsed || {};
+  const d = parsed.data || {};
+  const suggestions = Array.isArray(d.factions) ? d.factions : [];
+  const conflicts = Array.isArray(d.conflicts) ? d.conflicts : [];
+  const { root, close } = openModal({
+    title: 'AI 势力分析结果',
+    wide: true,
+    body: `
+      ${data.parseError ? `<p class="hint" style="color:#dc2626">${h(data.parseError)}</p>` : ''}
+      <div class="ai-result-text">${h(parsed.content || data.raw || '（无内容）')}</div>
+      ${
+        suggestions.length
+          ? `<h4 style="font-size:13px;margin:14px 0 6px">建议新增 / 调整的势力（勾选后应用）</h4>
+             <div class="list-check" id="maFactions">
+               ${suggestions
+                 .map(
+                   (f, i) => `<label class="check-item">
+                     <input type="checkbox" data-fac="${i}" checked />
+                     <span class="dot" style="background:${h(f.color || '#3b82f6')}"></span>
+                     <span class="t">${h(f.name)}</span>
+                     <span class="s">${h(f.area || '')}${f.reason ? ' · ' + h(f.reason) : ''}</span>
+                   </label>`
+                 )
+                 .join('')}
+             </div>`
+          : '<p class="hint">模型没有给出结构化的势力建议，可手动添加势力。</p>'
+      }
+      ${
+        conflicts.length
+          ? `<h4 style="font-size:13px;margin:14px 0 6px">冲突点</h4>
+             <ul class="ai-conflicts">${conflicts
+               .map((c) => `<li>${h((c.between || []).join(' × '))}：${h(c.reason || '')}</li>`)
+               .join('')}</ul>`
+          : ''
+      }`,
+    footer: `<button class="btn" data-close>关闭</button>
+      <button class="btn btn-primary" id="maApply">${suggestions.length ? '应用勾选的势力' : '仅保存分析结论'}</button>`
+  });
+
+  $('#maApply', root).onclick = async () => {
+    const picked = $$('#maFactions input[type=checkbox]:checked', root).map((el) => suggestions[Number(el.dataset.fac)]);
+    try {
+      const factions = [...(map.factions || [])];
+      picked.forEach((f, i) => {
+        if (!f || !f.name) return;
+        const exist = factions.find((x) => x.name === f.name);
+        if (exist) {
+          if (f.color) exist.color = f.color;
+          return;
+        }
+        factions.push({
+          id: `fac-${Date.now().toString(36)}-${i}`,
+          name: f.name,
+          color: f.color || MAP_FACTION_COLORS[factions.length % MAP_FACTION_COLORS.length],
+          note: f.reason || f.area || ''
+        });
+      });
+      await saveMap(map, {
+        factions,
+        analysis: (parsed.content || data.raw || '').slice(0, 20000)
+      });
+      close();
+      renderMap();
+      toast(picked.length ? `已应用 ${picked.length} 个势力建议` : '分析结论已保存', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}

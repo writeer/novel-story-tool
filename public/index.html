@@ -31,8 +31,10 @@
       <button class="nav-tab" data-view="characters">角色</button>
       <button class="nav-tab" data-view="relations">关系图</button>
       <button class="nav-tab" data-view="world">世界观</button>
+      <button class="nav-tab" data-view="map">地图</button>
     </nav>
     <button class="btn" id="btnBackProjects">项目列表</button>
+    <button class="btn btn-ai" id="btnAssistant" title="AI 剧情问答与修改">AI 助手</button>
     <button class="btn" id="btnGuide" title="打开使用教程与示例模板">使用教程</button>
     <button class="btn" id="btnTheme" title="切换白天 / 黑夜模式">夜间模式</button>
     <button class="btn" id="btnAiSettings">AI 设置</button>
@@ -64,6 +66,7 @@
       <div id="tabCharacters" class="tab-panel hidden"></div>
       <div id="tabRelations" class="tab-panel hidden"></div>
       <div id="tabWorld" class="tab-panel hidden"></div>
+      <div id="tabMap" class="tab-panel hidden"></div>
     </section>
   </main>
 
@@ -82,10 +85,14 @@
     <button class="fab-btn" id="fabBtn" title="AI 工具箱">AI</button>
   </div>
 
+  <!-- AI 助手抽屉：剧情问答 / 剧情修改 -->
+  <aside class="ai-drawer hidden" id="aiDrawer"></aside>
+
   <div class="toast-wrap" id="toastWrap"></div>
   <div id="modalRoot"></div>
 
   <script src="views.js"></script>
+  <script src="assistant.js"></script>
   <script src="guide.js"></script>
   <script src="app.js"></script>
 </body>

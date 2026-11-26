@@ -8,6 +8,7 @@
  */
 
 const path = require('path');
+const fs = require('fs');
 const express = require('express');
 const store = require('./lib/store');
 const ai = require('./lib/ai');
@@ -15,7 +16,8 @@ const ai = require('./lib/ai');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(express.json({ limit: '4mb' }));
+// 地图底图以 base64 上传，放宽请求体上限（仅本机使用）
+app.use(express.json({ limit: '12mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 store.ensureDataDir();
@@ -611,6 +613,122 @@ app.post('/api/ai/test', async (req, res) => {
 });
 
 /* ======================================================================
+ * 地图接口（简易势力地图：底图 + 势力 + 区域 + 据点）
+ * ==================================================================== */
+
+const MAP_IMAGE_MAX = 8 * 1024 * 1024;
+const MAP_ARRAY_FIELDS = ['factions', 'regions', 'markers'];
+
+function findMap(project, mid) {
+  return (project.maps || []).find((m) => m.id === mid) || null;
+}
+
+// 新建地图
+app.post('/api/projects/:id/maps', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const name = String((req.body || {}).name || '').trim() || `地图 ${(project.maps || []).length + 1}`;
+  const now = new Date().toISOString();
+  const map = {
+    id: store.genId('map'),
+    name,
+    image: '',
+    imageVersion: 0,
+    width: 1200,
+    height: 800,
+    factions: [],
+    regions: [],
+    markers: [],
+    analysis: '',
+    createdAt: now,
+    updatedAt: now
+  };
+  project.maps.push(map);
+  store.writeProject(project);
+  ok(res, map);
+});
+
+// 更新地图：名称、势力、区域、据点、分析结论
+app.put('/api/projects/:id/maps/:mid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const map = findMap(project, req.params.mid);
+  if (!map) return fail(res, 404, '地图不存在');
+  const body = req.body || {};
+  if (typeof body.name === 'string' && body.name.trim()) map.name = body.name.trim();
+  if (typeof body.analysis === 'string') map.analysis = body.analysis.slice(0, 20000);
+  if (Number.isFinite(Number(body.width))) map.width = Math.min(4000, Math.max(300, Number(body.width)));
+  if (Number.isFinite(Number(body.height))) map.height = Math.min(4000, Math.max(300, Number(body.height)));
+  for (const field of MAP_ARRAY_FIELDS) {
+    if (Array.isArray(body[field])) map[field] = body[field].slice(0, 300);
+  }
+  map.updatedAt = new Date().toISOString();
+  store.writeProject(project);
+  ok(res, map);
+});
+
+// 删除地图（连带底图文件）
+app.delete('/api/projects/:id/maps/:mid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const map = findMap(project, req.params.mid);
+  if (!map) return fail(res, 404, '地图不存在');
+  if (map.image) {
+    try {
+      fs.unlinkSync(path.join(store.DATA_DIR, project.id, map.image));
+    } catch (e) {
+      // 底图可能已被手工删除，忽略
+    }
+  }
+  project.maps = project.maps.filter((m) => m.id !== map.id);
+  store.writeProject(project);
+  ok(res, { id: map.id });
+});
+
+// 上传底图：前端把图片读成 dataURL 提交，后端落成项目目录下的文件
+app.post('/api/projects/:id/maps/:mid/image', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const map = findMap(project, req.params.mid);
+  if (!map) return fail(res, 404, '地图不存在');
+  const dataUrl = String((req.body || {}).dataUrl || '');
+  const matched = /^data:image\/(png|jpe?g|webp|gif);base64,(.+)$/i.exec(dataUrl);
+  if (!matched) return fail(res, 400, '请上传 PNG / JPG / WEBP / GIF 图片');
+  const ext = matched[1].toLowerCase() === 'jpeg' ? 'jpg' : matched[1].toLowerCase();
+  const buffer = Buffer.from(matched[2], 'base64');
+  if (!buffer.length) return fail(res, 400, '图片内容为空');
+  if (buffer.length > MAP_IMAGE_MAX) return fail(res, 400, '图片不能超过 8MB，请压缩后再上传');
+
+  const dir = path.join(store.DATA_DIR, project.id);
+  fs.mkdirSync(dir, { recursive: true });
+  if (map.image) {
+    try {
+      fs.unlinkSync(path.join(dir, map.image));
+    } catch (e) {
+      // 旧底图不存在时忽略
+    }
+  }
+  const filename = `map-${map.id}.${ext}`;
+  fs.writeFileSync(path.join(dir, filename), buffer);
+  map.image = filename;
+  map.imageVersion = Date.now();
+  map.updatedAt = new Date().toISOString();
+  store.writeProject(project);
+  ok(res, map);
+});
+
+// 读取底图
+app.get('/api/projects/:id/maps/:mid/image', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const map = findMap(project, req.params.mid);
+  if (!map || !map.image) return fail(res, 404, '地图底图不存在');
+  const file = path.join(store.DATA_DIR, project.id, map.image);
+  if (!fs.existsSync(file)) return fail(res, 404, '地图底图文件已丢失，请重新上传');
+  res.sendFile(file);
+});
+
+/* ======================================================================
  * AI 生成接口
  * ==================================================================== */
 
@@ -648,7 +766,11 @@ app.post('/api/ai/generate', async (req, res) => {
 
   let systemPrompt;
   try {
-    systemPrompt = ai.buildSystemPrompt(scene, options && options.extraRule);
+    systemPrompt = ai.buildSystemPrompt(
+      scene,
+      options && options.extraRule,
+      options && options.plainText
+    );
   } catch (err) {
     return fail(res, 400, err.message);
   }
@@ -689,7 +811,11 @@ app.post('/api/ai/generate/stream', async (req, res) => {
 
   let systemPrompt;
   try {
-    systemPrompt = ai.buildSystemPrompt(scene, options && options.extraRule);
+    systemPrompt = ai.buildSystemPrompt(
+      scene,
+      options && options.extraRule,
+      options && options.plainText
+    );
   } catch (err) {
     return fail(res, 400, err.message);
   }

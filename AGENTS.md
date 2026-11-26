@@ -40,6 +40,7 @@ novel-story-tool/
 │   ├── theme.css           # 白天 / 黑夜主题变量覆盖
 │   ├── views.js            # 扩展视图：写作工作台、多本大纲（列表/导图）、世界观、角色详情
 │   ├── guide.js            # 使用教程页：快速上手、示例模板一键创建、AI 与数据说明
+│   ├── assistant.js        # AI 助手抽屉：剧情问答（流式）与剧情修改（可写回章节）
 │   └── app.js              # 前端通用框架：项目、角色、关系、AI 面板、大纲辅助函数
 ├── data/                   # 运行时作品数据（git 忽略）
 ├── works/                  # 章节与大纲的 Markdown 导出（需提交仓库，不忽略）
@@ -87,6 +88,15 @@ novel-story-tool/
     { "id": "world-xxxx", "name": "", "category": "地理|势力|历史|规则|物品|其他",
       "description": "", "tags": [] }
   ],
+  "maps": [
+    { "id": "map-xxxx", "name": "", "image": "map-xxxx.png", "imageVersion": 0,
+      "width": 1200, "height": 800, "analysis": "",
+      "factions": [{ "id": "fac-xxxx", "name": "", "color": "#3b82f6", "note": "" }],
+      "regions": [{ "id": "rg-xxxx", "name": "", "factionId": "fac-xxxx",
+                    "x": 10, "y": 10, "w": 30, "h": 30 }],
+      "markers": [{ "id": "mk-xxxx", "name": "", "factionId": "fac-xxxx",
+                    "x": 40, "y": 55, "note": "" }] }
+  ],
   "notes": []
 }
 ```
@@ -98,6 +108,7 @@ novel-story-tool/
 - 每本大纲的 `nodes` 独立存储，节点按 `chapter`（或序号）排序，缺省时追加到该大纲末尾。
 - `chapters` 与剧情大纲通过 `chapter` 序号关联：写作时按当前章节号筛选「本章大纲」。
 - 章节按分卷组织：`volumes` 独立存储，章节用 `volumeId` 归属；`volumeId` 为空归入「未分卷」。删除分卷只把章节移回未分卷，不删正文。章节排序 = 分卷 `order` → 章节号。
+- 地图坐标（`regions` / `markers`）统一用**百分比 0-100** 存储，换底图尺寸或缩放时标记不会错位。底图文件存 `data/<项目ID>/map-<地图ID>.<ext>`，`project.json` 只存文件名与 `imageVersion`（用于突破浏览器缓存）。
 - `wordCount` 由后端按「去除空白字符后的长度」计算，前端不自行写入。
 - 旧项目文件缺少 `chapters` / `world` / `outlines` 时，`readProject()` 会自动补齐；旧 `timeline` 会一次性迁移为第一本 `plot` 大纲并删除旧字段。
 - 项目至少保留一本大纲，删除最后一本会被后端拒绝。
@@ -138,6 +149,10 @@ novel-story-tool/
 | GET | `/api/projects/:id/world` | 世界观条目列表 |
 | POST | `/api/projects/:id/world` | 新增世界观条目 |
 | PUT/DELETE | `/api/projects/:id/world/:wid` | 更新/删除世界观条目 |
+| POST | `/api/projects/:id/maps` | 新建地图 |
+| PUT/DELETE | `/api/projects/:id/maps/:mid` | 更新地图（名称/势力/区域/据点/分析结论）/ 删除地图 |
+| POST | `/api/projects/:id/maps/:mid/image` | 上传底图（body 为 `{ dataUrl }`，上限 8MB） |
+| GET | `/api/projects/:id/maps/:mid/image` | 读取底图文件 |
 
 AI：
 
@@ -165,7 +180,12 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 `character_expand`、`character_contrast`、`character_batch`、
 `cp_design`、`relation_advice`、`love_triangle`、
 `chapter_expand`、`chapter_continue`、`chapter_polish`、`trope_generate`、`foreshadow`、
-`fragment_sort`、`consistency_check`、`outline_polish`、`timeline_continue`。
+`fragment_sort`、`consistency_check`、`outline_polish`、`timeline_continue`、
+`plot_qa`、`plot_revise`、`map_analyze`。
+
+`plot_qa` 是**纯文本场景**，不套 JSON 约束（前端传 `options.plainText: true`，后端 `buildSystemPrompt` 会跳过 schema 追加）；其余场景一律输出 JSON。
+
+`map_analyze` 支持图像输入：前端把底图缩到 1024px 后以 dataURL 放进 `options.images`，后端按 OpenAI 多模态格式组装 `messages[].content`。模型不支持图像时前端会自动退回纯文字分析并提示用户。
 
 统一输出约定（`lib/ai.js` 的 `buildSystemPrompt` 自动追加）：
 
@@ -203,6 +223,9 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - **写作必须自动保存**：正文编辑采用 1 秒防抖自动保存，切换章节/视图/项目前调用 `WritingView.flush()`，不允许出现「切走即丢失」。
 - **写作按分卷组织**：章节必须通过 `volumeId` 归属分卷（可为空 = 未分卷）；新增章节一律走章节接口并带 `volumeId`，禁止在章节对象里写死卷名字符串。
 - **AI 改写正文必须走统一入口**：续写 / 扩写 / 润色分别用 `chapter_continue`、`chapter_expand`、`chapter_polish` 场景，结果统一经 `applyEditorContent()` 写回并立即保存，禁止绕过编辑器直接改 `project.json`。
+- **地图坐标只用百分比**：新增区域/据点一律存 0-100 的相对坐标，禁止存像素；底图文件由后端管理，前端只通过 `/maps/:mid/image` 读取。
+- **AI 助手是抽屉不是视图**：`assistant.js` 管理 `#aiDrawer`，问答与修改共用 `assistantState`；异步回调结束前 DOM 可能已被切标签替换，所有 `finally` 里的 DOM 操作必须判空。
+- **同一时刻只允许一个 AI 生成**：`assistantState.busy` 为真时再次触发要给出中文提示，不能静默返回。
 - **主题必须走变量**：颜色一律使用 `style.css` 的 CSS 变量；夜间覆盖只写在 `public/theme.css` 的 `html[data-theme="dark"]` 里，禁止在组件样式中硬编码只在浅色下成立的颜色。
 - **works 导出必须幂等**：写文件统一走 `writeIfChanged()` 比较内容；章节文件名按「章节号 + 标题」生成，删除/改名章节或作品时要同步清理旧文件。
 
@@ -244,6 +267,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 渲染后才生成的 AI 按钮在未配置时仍然显示 | `updateAiVisibility()` 只在启动时执行一次 | 每次 `renderCurrentView()` 结束后都要重新应用 AI 可见性 |
 | 2026-11-26 | 自动化浏览器中「夜间模式刷新后丢失」，但本地 Chrome 复测正常 | 自动化浏览器每次导航使用隔离的临时存储上下文，localStorage 不跨导航保留 | 验证 localStorage 相关功能必须用持久化 profile（如带 `--user-data-dir` 的 CDP 会话），不能仅凭临时上下文的测试结论判定失败 |
 | 2026-11-26 | 写作侧栏点击「本章大纲」节点报错，节点无法编辑 | 多本大纲改造删除了 `timeline` 字段，但该处仍用 `state.project.timeline.find(...)` | 跨模块引用大纲节点必须用 `locateOutlineNode()`；迁移旧结构后要全局搜索废弃字段名 |
+| 2026-11-26 | 识图请求返回 400「invalid image / could not be decoded」 | 测试用的 1×1 像素 PNG 尺寸过小，模型侧解码拒绝 | 验证视觉能力要用真实尺寸图片（几百像素以上），1×1 占位图不能作为失败依据 |
+| 2026-11-26 | AI 助手切换标签后控制台报 `Cannot set properties of null` | 流式请求结束时用户已切到另一个标签，`renderXxxTab` 重建了抽屉 DOM，旧节点引用失效 | 所有异步 `finally` 里对 DOM 的写操作都要先取元素再判空，不能缓存跨渲染的节点引用 |
 
 ### 7.4 变更日志
 
@@ -276,6 +301,9 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 1.4.0 | 修复写作侧栏点击大纲节点报错（残留 `state.project.timeline` 引用） | `public/views.js` |
 | 2026-11-26 | 1.5.0 | 新增使用教程页：顶部入口、六节教程内容、锚点导航、3 套示例模板（预览 + 一键创建完整项目） | `public/guide.js`、`public/index.html`、`public/app.js`、`public/views.css` |
 | 2026-11-26 | 1.5.1 | 分卷入口更醒目：写作页左侧改为「分卷 / 章节」标题 + 新建分卷/新建章节按钮；概览写作进度增加分卷统计与「去写作 · 分卷管理」入口，并修正该处深色模式对比度 | `public/views.js`、`public/app.js`、`public/views.css`、`public/style.css` |
+| 2026-11-26 | 1.6.0 | 新增简易势力地图：多地图、底图上传、势力配色、区域框选、据点标注，坐标按百分比存储 | `lib/store.js`、`server.js`、`public/views.js`、`public/views.css`、`public/index.html` |
+| 2026-11-26 | 1.6.0 | AI 支持图像输入：`options.images` 走多模态消息；新增 `map_analyze` 场景识图分析势力并可一键落库 | `lib/ai.js`、`server.js`、`config/prompts.json`、`public/views.js` |
+| 2026-11-26 | 1.6.0 | 新增 AI 助手抽屉：剧情问答（纯文本流式）与剧情修改（结果可写回章节正文） | `public/assistant.js`、`public/index.html`、`public/views.css`、`public/app.js` |
 
 ---
 
@@ -313,6 +341,11 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] 顶部「使用教程」能打开教程页，六个小节锚点可跳转，退出后回到原页面
 - [ ] 教程里的示例模板可预览，并能一键创建出带角色、关系、分卷、章节与大纲的作品
 - [ ] 教程页在夜间模式下没有白底或低对比度残留
+- [ ] 地图可新建、上传底图、添加势力、单击加据点、拖拽框选区域，刷新后位置不变
+- [ ] 地图「AI 识图分析势力」能读到底图；模型不支持图像时自动退化为文字分析并提示
+- [ ] AI 助手的剧情问答基于人物/大纲/地图势力回答，上下文缺失时明确说明而不编造
+- [ ] AI 助手剧情修改结果可写回指定章节，写作页正在显示该章时编辑器同步更新
+- [ ] 删除地图会同时删除项目目录下的底图文件
 
 ---
 
