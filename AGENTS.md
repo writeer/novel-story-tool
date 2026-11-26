@@ -1,0 +1,230 @@
+# AGENTS.md · 项目总控
+
+> 本文件是本仓库的「总控文档」，任何 AI Agent 或开发者接手本项目时，先读这里。
+> 目标：让项目具备**自我进化**能力——每次改动都留下可复用的经验，而不是一次性交付。
+
+---
+
+## 一、项目定位
+
+本地优先的小说创作工作台。核心不是「通用聊天」，而是把 AI 绑定到具体的创作动作上，并让结果能直接落库。
+
+设计原则（改动时不得破坏）：
+
+1. **隐私优先**：密钥、作品数据全部留在本机，无云端中转。
+2. **广泛兼容**：只依赖 OpenAI `chat/completions` 协议。
+3. **场景化嵌入**：不做通用聊天框，每个 AI 入口对应一个明确创作场景。
+4. **结果可落库**：AI 输出必须是结构化 JSON，能自动写入角色 / 关系 / 时间线。
+5. **可开关**：未配置 AI 时，所有 AI 入口隐藏，手动功能完全可用。
+6. **人工审核**：AI 结果先展示、可编辑，确认后才写入，禁止静默覆盖。
+
+---
+
+## 二、技术栈与目录
+
+```
+novel-story-tool/
+├── package.json            # express + axios
+├── server.js               # 后端主程序：基础 API + AI 路由
+├── lib/
+│   ├── store.js            # 本地 JSON 存储层（项目 / 角色 / 关系 / 时间线 / 历史）
+│   └── ai.js               # AI 底层：配置读写、callAI、流式、错误翻译、JSON 解析
+├── config/
+│   ├── ai-config.json      # 本地密钥（git 忽略，首次启动自动生成）
+│   ├── ai-config.example.json
+│   └── prompts.json        # 全部场景提示词模板（可改）
+├── public/
+│   ├── index.html          # 页面骨架
+│   ├── style.css           # 样式
+│   └── app.js              # 前端逻辑（原生 JS）
+├── data/                   # 作品数据（git 忽略）
+├── agents/                 # 专项子 Agent 规范
+└── AGENTS.md               # 本文件
+```
+
+---
+
+## 三、数据模型
+
+`project.json`：
+
+```json
+{
+  "id": "proj-xxxx",
+  "name": "", "summary": "", "genre": "", "coreCouple": "", "worldview": "",
+  "characters": [
+    { "id": "char-xxxx", "name": "", "role": "", "age": "", "gender": "",
+      "personality": "", "background": "", "arc": "", "appearance": "",
+      "quotes": [], "secrets": "", "notes": "" }
+  ],
+  "relations": [
+    { "id": "rel-xxxx", "from": "char-a", "to": "char-b",
+      "type": "", "description": "", "strength": 50 }
+  ],
+  "timeline": [
+    { "id": "node-xxxx", "title": "", "chapter": 1, "summary": "", "detail": "",
+      "characters": ["char-a"], "location": "", "time": "",
+      "foreshadowing": "", "status": "planned" }
+  ],
+  "notes": []
+}
+```
+
+约定：
+
+- 关系两端存**角色 ID**，AI 上下文里转换成姓名，落库时再映射回 ID。
+- 时间线按 `chapter` 排序，缺省章节号自动追加到末尾。
+- `outline.md` 是 `project.json` 的只读导出，不要手改后指望反向同步。
+
+---
+
+## 四、API 契约
+
+基础：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/projects` | 项目列表 |
+| POST | `/api/projects` | 新建项目 |
+| GET | `/api/projects/:id` | 项目详情 |
+| PUT | `/api/projects/:id` | 更新名称/简介/题材/CP/世界观 |
+| DELETE | `/api/projects/:id` | 删除项目 |
+| POST | `/api/projects/:id/characters` | 新增角色 |
+| POST | `/api/projects/:id/characters/batch` | 批量新增角色 |
+| PUT/DELETE | `/api/projects/:id/characters/:cid` | 更新/删除角色 |
+| POST | `/api/projects/:id/relations` | 新增关系 |
+| POST | `/api/projects/:id/relations/batch` | 批量新增关系 |
+| PUT/DELETE | `/api/projects/:id/relations/:rid` | 更新/删除关系 |
+| POST | `/api/projects/:id/timeline` | 新增节点 |
+| POST | `/api/projects/:id/timeline/batch` | 批量新增节点 |
+| PUT/DELETE | `/api/projects/:id/timeline/:nid` | 更新/删除节点 |
+
+AI：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/ai/config` | 脱敏配置（只返回掩码与 ready） |
+| PUT | `/api/ai/config` | 更新配置 |
+| POST | `/api/ai/test` | 连接测试 |
+| POST | `/api/ai/generate` | 非流式生成 |
+| POST | `/api/ai/generate/stream` | 流式生成（SSE） |
+| GET | `/api/ai/history` | 生成历史（最近 100 条） |
+| GET/PUT | `/api/ai/prompts` | 读取/保存提示词模板 |
+
+统一响应：`{ ok: true, data }` 或 `{ ok: false, message }`。
+
+SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","parsed":{...},"parseError":""}` / `{"type":"error","message":"..."}` / `[DONE]`。
+
+---
+
+## 五、AI 场景与提示词
+
+所有场景定义在 `config/prompts.json`，键名与前端调用一致：
+
+`outline_generate`、`worldview_expand`、`project_review`、
+`character_expand`、`character_contrast`、`character_batch`、
+`cp_design`、`relation_advice`、`love_triangle`、
+`chapter_expand`、`trope_generate`、`foreshadow`、
+`fragment_sort`、`consistency_check`、`outline_polish`、`timeline_continue`。
+
+统一输出约定（`lib/ai.js` 的 `buildSystemPrompt` 自动追加）：
+
+```json
+{
+  "title": "标题",
+  "content": "Markdown 可读正文",
+  "data": { }
+}
+```
+
+`content` 给人看、可编辑；`data` 给程序落库。任何新增场景都必须同时给出这两个字段。
+
+**新增一个 AI 场景的完整步骤**：
+
+1. 在 `config/prompts.json` 增加 `scenes.<key>`，写 `label`、`system`、`schema`。
+2. 前端 `openAIPanel({ scene: key, onSave })` 调用，实现落库逻辑。
+3. 若需要新接口，在 `server.js` 增加路由，并在本文件第四节补表格。
+4. 更新本文件第六节的「变更日志」。
+
+---
+
+## 六、开发规范
+
+- **中文注释**：新增复杂逻辑必须写中文注释，说明「为什么」而不是「做了什么」。
+- **不引入构建步骤**：前端保持原生 HTML/CSS/JS，避免 Node 版本与打包问题。
+- **不引数据库**：继续使用 `data/` 下 JSON 文件，`store.js` 的 `writeJson` 已用临时文件 + rename 保证原子性。
+- **密钥不外泄**：任何接口不得返回 `api_key` 明文；日志不得打印完整密钥。
+- **错误必翻译**：所有模型错误统一走 `friendlyError()`，输出中文可操作提示。
+- **不做静默覆盖**：AI 落库前必须有用户确认或显式点击保存。
+- **改动要克制**：不新增未被要求的配置项、抽象层与「未来可能用到」的字段。
+
+---
+
+## 七、自我进化机制
+
+### 7.1 经验记录协议
+
+遇到以下情况，必须在本文件 7.3 追加一条经验（格式：现象 → 根因 → 结论）：
+
+- 模型返回的 JSON 无法解析
+- 某类场景提示词效果明显变差
+- 流式输出中断或乱码
+- 数据落库后出现重复、错位、覆盖
+- 兼容性问题（某厂商接口不遵循标准字段）
+
+### 7.2 子 Agent 路由
+
+| 任务类型 | 使用子 Agent | 文件 |
+| --- | --- | --- |
+| 章节扩写、桥段、伏笔、文风统一 | 改写扩写 Agent | `agents/expand.md` |
+| 角色档案、人设一致性、配角团、关系合理化 | 人物梳理 Agent | `agents/character.md` |
+| 三幕大纲、时间线节奏、续写、感情线结构 | 剧情结构 Agent | `agents/plot.md` |
+| 新增场景、优化 system prompt、调整输出 schema | 提示词工程 Agent | `agents/prompt-engineering.md` |
+
+### 7.3 经验与决策记录
+
+> 新记录追加在表格末尾，不要删除历史。
+
+| 日期 | 现象 | 根因 | 结论 |
+| --- | --- | --- | --- |
+| 2026-11-26 | 部分模型会在 JSON 外包一层 ```json 代码块 | 模型习惯性使用 Markdown 包裹 | `parseAIJson` 先剥离代码块再截取首尾大括号，保证容错 |
+| 2026-11-26 | PowerShell 5 用 `Invoke-RestMethod` 传中文会变成 `????` | 默认按 Latin-1 编码 body | 本地联调接口时用 `[Text.Encoding]::UTF8.GetBytes()` 传 body；服务端本身 UTF-8 正常 |
+| 2026-11-26 | `Start-Process` 启动的 node 在命令结束后被回收 | 执行环境隔离进程 | 本地长驻服务用工具的 background 方式启动，不要依赖 Start-Process |
+
+### 7.4 变更日志
+
+> 每次功能改动追加一条，注明涉及文件。
+
+| 日期 | 版本 | 改动 | 涉及文件 |
+| --- | --- | --- | --- |
+| 2026-11-26 | 1.0.0 | 初始化项目：项目/角色/关系/时间线 CRUD、本地 JSON 存储、Markdown 大纲导出 | `server.js`、`lib/store.js` |
+| 2026-11-26 | 1.0.0 | AI 底层：配置读写、callAI、流式 SSE、错误翻译、JSON 容错解析、Token 估算 | `lib/ai.js`、`config/ai-config.example.json` |
+| 2026-11-26 | 1.0.0 | 16 个场景提示词模板 | `config/prompts.json` |
+| 2026-11-26 | 1.0.0 | 前端：项目/角色/关系图/时间线 + AI 设置面板 + AI 工具箱 + 场景化 AI 面板 | `public/*` |
+| 2026-11-26 | 1.0.0 | AGENTS.md 总控与 4 个专项子 Agent 规范 | `AGENTS.md`、`agents/*` |
+
+---
+
+## 八、验收清单
+
+改动完成后逐项自检：
+
+- [ ] `npm install && npm start` 能正常启动
+- [ ] 未配置 AI 时，AI 入口全部隐藏，手动功能正常
+- [ ] 保存配置后，`GET /api/ai/config` 不返回明文密钥
+- [ ] 连接测试成功 / 失败都能给出中文提示
+- [ ] 角色扩写结果能写回角色档案
+- [ ] 感情线结果能写入时间线并关联两个角色
+- [ ] 碎片整理能同时创建角色、关系、节点
+- [ ] 大纲生成能创建新项目并填充角色与节点
+- [ ] 流式输出中断时前端有错误提示，不静默失败
+- [ ] `data/` 与 `config/ai-config.json` 未进入 git 暂存区
+
+---
+
+## 九、已知边界
+
+- 上下文是**全量拼接**：角色与节点极多的项目可能超出模型上下文，后续可加摘要或分段策略。
+- 生成历史只保留最近 100 条，且是**临时缓存**，不作为正式数据。
+- `outline.md` 为单向导出，编辑它不会回写 `project.json`。
+- 当前无多用户与鉴权，仅适合本机单用户使用。

@@ -1,0 +1,1728 @@
+/* ============================================================
+ * novel-story-tool 前端逻辑
+ * 原生 JS，无构建步骤。所有 AI 请求都走后端接口。
+ * ============================================================ */
+
+/* ------------------------------ 基础工具 ------------------------------ */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+/** HTML 转义，防止用户内容破坏结构 */
+function h(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function toast(message, type = '') {
+  const wrap = $('#toastWrap');
+  const node = document.createElement('div');
+  node.className = `toast ${type}`;
+  node.textContent = message;
+  wrap.appendChild(node);
+  setTimeout(() => {
+    node.style.opacity = '0';
+    node.style.transition = 'opacity .25s';
+    setTimeout(() => node.remove(), 260);
+  }, 2600);
+}
+
+/** 统一请求封装 */
+async function api(path, method = 'GET', body) {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined
+  });
+  let json;
+  try {
+    json = await res.json();
+  } catch (e) {
+    throw new Error('服务端返回异常，请检查后端是否运行');
+  }
+  if (!json.ok) throw new Error(json.message || '请求失败');
+  return json.data;
+}
+
+/** 打开弹窗，返回 { root, close } */
+function openModal({ title, body, footer = '', wide = false }) {
+  const mask = document.createElement('div');
+  mask.className = 'modal-mask';
+  mask.innerHTML = `
+    <div class="modal ${wide ? 'wide' : ''}">
+      <div class="modal-head">
+        <h3>${h(title)}</h3>
+        <button class="modal-close" data-close>×</button>
+      </div>
+      <div class="modal-body">${body}</div>
+      ${footer ? `<div class="modal-foot">${footer}</div>` : ''}
+    </div>`;
+  $('#modalRoot').appendChild(mask);
+  const close = () => mask.remove();
+  mask.addEventListener('click', (e) => {
+    if (e.target === mask || e.target.hasAttribute('data-close')) close();
+  });
+  return { root: mask, close };
+}
+
+/** 确认对话框 */
+function confirmDialog(text, okLabel = '确认') {
+  return new Promise((resolve) => {
+    const { root, close } = openModal({
+      title: '请确认',
+      body: `<p style="margin:0;font-size:14px">${h(text)}</p>`,
+      footer: `<button class="btn" data-no>取消</button><button class="btn btn-primary" data-yes>${h(okLabel)}</button>`
+    });
+    $('[data-no]', root).onclick = () => { close(); resolve(false); };
+    $('[data-yes]', root).onclick = () => { close(); resolve(true); };
+  });
+}
+
+/* ------------------------------ 全局状态 ------------------------------ */
+
+const state = {
+  projects: [],
+  project: null,
+  view: 'overview',
+  selectedRelationId: null,
+  aiConfig: { ready: false, enabled: false, hasApiKey: false },
+  streamEnabled: true
+};
+
+const VIEW_TITLES = {
+  overview: '概览',
+  characters: '角色',
+  relations: '关系图',
+  timeline: '时间线'
+};
+
+/* ------------------------------ 初始化 ------------------------------ */
+
+async function init() {
+  bindGlobalEvents();
+  await loadAiConfig();
+  await loadProjects();
+}
+
+async function loadAiConfig() {
+  try {
+    state.aiConfig = await api('/api/ai/config');
+  } catch (e) {
+    state.aiConfig = { ready: false, enabled: false, hasApiKey: false };
+  }
+  updateAiVisibility();
+}
+
+/** 根据配置显示或隐藏所有 AI 入口 */
+function updateAiVisibility() {
+  const ready = Boolean(state.aiConfig.ready);
+  $$('.btn-ai').forEach((b) => b.classList.toggle('hidden', !ready));
+  $('#aiFab').classList.toggle('hidden', !ready);
+  $('#fabTip').textContent = ready
+    ? `AI 已就绪 · ${state.aiConfig.model_name || ''}`
+    : 'AI 未配置，点击右上角「AI 设置」';
+  if (!ready) $('#fabMenu').classList.add('hidden');
+}
+
+async function loadProjects() {
+  state.projects = await api('/api/projects');
+  renderProjectList();
+}
+
+function bindGlobalEvents() {
+  $('#btnNewProject').onclick = () => openProjectForm();
+  $('#btnAiSettings').onclick = openAiSettings;
+  $('#btnBackProjects').onclick = () => {
+    state.project = null;
+    $('#viewProjects').classList.remove('hidden');
+    $('#viewProject').classList.add('hidden');
+    $('#topbarProject').textContent = '';
+    loadProjects();
+  };
+
+  $$('#navTabs .nav-tab').forEach((btn) => {
+    btn.onclick = () => switchView(btn.dataset.view);
+  });
+
+  // AI 工具箱
+  $('#fabBtn').onclick = () => {
+    if (!state.aiConfig.ready) return openAiSettings();
+    $('#fabMenu').classList.toggle('hidden');
+  };
+  $('#fabMenu').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    $('#fabMenu').classList.add('hidden');
+    handleGlobalAiAction(btn.dataset.action);
+  });
+}
+
+/* ------------------------------ 项目列表 ------------------------------ */
+
+function renderProjectList() {
+  const grid = $('#projectGrid');
+  if (!state.projects.length) {
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1">
+      还没有作品，点击右上角「新建作品」开始<br/>
+      <span style="font-size:12px">也可以直接用 AI 生成整体大纲，一键创建新项目</span>
+    </div>`;
+    return;
+  }
+  grid.innerHTML = state.projects
+    .map(
+      (p) => `
+    <div class="project-card" data-id="${p.id}">
+      <button class="btn btn-sm btn-danger del" data-del="${p.id}">删除</button>
+      <h3>${h(p.name)}</h3>
+      <div class="meta">${h(p.genre || '未设置题材')} · 更新于 ${formatDate(p.updatedAt)}</div>
+      <p class="summary">${h(p.summary || '暂无简介')}</p>
+      <div class="card-foot">
+        <span>角色 ${p.characterCount || 0} · 节点 ${p.timelineCount || 0}</span>
+        <span>打开 →</span>
+      </div>
+    </div>`
+    )
+    .join('');
+
+  $$('.project-card', grid).forEach((card) => {
+    card.onclick = (e) => {
+      if (e.target.closest('[data-del]')) return;
+      openProject(card.dataset.id);
+    };
+  });
+  $$('[data-del]', grid).forEach((btn) => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      if (!(await confirmDialog('删除后该作品的全部角色、关系与时间线都会被移除，且无法恢复。确定删除？', '删除'))) return;
+      await api(`/api/projects/${btn.dataset.del}`, 'DELETE');
+      toast('已删除', 'success');
+      loadProjects();
+    };
+  });
+}
+
+function formatDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/* ------------------------------ 新建项目 ------------------------------ */
+
+function openProjectForm() {
+  const { root, close } = openModal({
+    title: '新建作品',
+    body: `
+      <div class="field"><label>作品名 *</label><input class="input" id="pName" placeholder="例如：长夜将明" /></div>
+      <div class="field"><label>一句话梗概</label><textarea class="textarea" id="pSummary" style="min-height:70px" placeholder="例如：落魄剑客为复仇重返京城，却发现仇人是自己的血亲"></textarea></div>
+      <div class="form-row">
+        <div class="field"><label>题材</label><input class="input" id="pGenre" placeholder="玄幻 / 都市 / 悬疑…" /></div>
+        <div class="field"><label>核心 CP</label><input class="input" id="pCouple" placeholder="例如：沈砚 × 苏晚" /></div>
+      </div>`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="pCreate">创建</button>`
+  });
+  $('#pCreate', root).onclick = async () => {
+    const name = $('#pName', root).value.trim();
+    if (!name) return toast('请填写作品名', 'error');
+    try {
+      const project = await api('/api/projects', 'POST', {
+        name,
+        summary: $('#pSummary', root).value.trim(),
+        genre: $('#pGenre', root).value.trim(),
+        coreCouple: $('#pCouple', root).value.trim()
+      });
+      close();
+      toast('作品已创建', 'success');
+      await loadProjects();
+      openProject(project.id);
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
+/* ------------------------------ 项目详情 ------------------------------ */
+
+async function openProject(id) {
+  state.project = await api(`/api/projects/${id}`);
+  state.selectedRelationId = null;
+  state.view = 'overview';
+  $('#viewProjects').classList.add('hidden');
+  $('#viewProject').classList.remove('hidden');
+  $('#topbarProject').textContent = state.project.name;
+  switchView('overview');
+}
+
+async function refreshProject() {
+  if (!state.project) return;
+  state.project = await api(`/api/projects/${state.project.id}`);
+  $('#topbarProject').textContent = state.project.name;
+  renderCurrentView();
+}
+
+function switchView(view) {
+  state.view = view;
+  $$('#navTabs .nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  renderCurrentView();
+}
+
+function renderCurrentView() {
+  ['overview', 'characters', 'relations', 'timeline'].forEach((v) => {
+    const el = $('#tab' + v.charAt(0).toUpperCase() + v.slice(1));
+    if (el) el.classList.toggle('hidden', state.view !== v);
+  });
+  if (!state.project) return;
+  if (state.view === 'overview') renderOverview();
+  if (state.view === 'characters') renderCharacters();
+  if (state.view === 'relations') renderRelations();
+  if (state.view === 'timeline') renderTimeline();
+}
+
+/* ------------------------------ 概览 ------------------------------ */
+
+function renderOverview() {
+  const p = state.project;
+  $('#tabOverview').innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">${h(p.name)}</h1>
+        <p class="page-sub">创建于 ${formatDate(p.createdAt)} · 最近更新 ${formatDate(p.updatedAt)}</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-ai" id="ovWorldview">AI 世界观扩写</button>
+        <button class="btn btn-primary" id="ovSave">保存</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">基础信息</div>
+      <div class="form-row">
+        <div class="field"><label>作品名</label><input class="input" id="ovName" value="${h(p.name)}" /></div>
+        <div class="field"><label>题材</label><input class="input" id="ovGenre" value="${h(p.genre)}" /></div>
+      </div>
+      <div class="field"><label>核心 CP</label><input class="input" id="ovCouple" value="${h(p.coreCouple)}" /></div>
+      <div class="field"><label>一句话梗概</label><textarea class="textarea" id="ovSummary" style="min-height:70px">${h(p.summary)}</textarea></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">
+        <span>世界观设定</span>
+        <span class="tag">AI 扩写会追加到这里</span>
+      </div>
+      <textarea class="textarea" id="ovWorldviewText" style="min-height:220px" placeholder="时代背景、势力分布、世界规则、禁忌……">${h(p.worldview)}</textarea>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">写作进度</div>
+      <div style="display:flex;gap:24px;color:#6b7280;font-size:13px">
+        <span>角色 <b style="color:#1f2937">${p.characters.length}</b> 个</span>
+        <span>关系 <b style="color:#1f2937">${p.relations.length}</b> 条</span>
+        <span>剧情节点 <b style="color:#1f2937">${p.timeline.length}</b> 个</span>
+        <span>已过大纲字数 <b style="color:#1f2937">${(p.worldview || '').length + p.timeline.reduce((s, n) => s + (n.detail || '').length, 0)}</b></span>
+      </div>
+    </div>`;
+
+  $('#ovSave').onclick = async () => {
+    try {
+      await api(`/api/projects/${p.id}`, 'PUT', {
+        name: $('#ovName').value.trim() || p.name,
+        genre: $('#ovGenre').value.trim(),
+        coreCouple: $('#ovCouple').value.trim(),
+        summary: $('#ovSummary').value.trim(),
+        worldview: $('#ovWorldviewText').value
+      });
+      toast('已保存', 'success');
+      await refreshProject();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+
+  $('#ovWorldview').onclick = () => {
+    openAIPanel({
+      title: '世界观扩写',
+      scene: 'worldview_expand',
+      inputLabel: '补充要求（可直接点下面的预设）',
+      placeholder: '例如：这是一个修仙世界，注重门派政治与资源争夺',
+      presets: ['补全时代背景与地理格局', '设计三大势力的矛盾', '补充世界规则与禁忌', '增加可被剧情利用的设定漏洞'],
+      defaultInput: `${p.name}／${p.genre || '未定题材'}。现有设定：${(p.worldview || '暂无').slice(0, 600)}`,
+      context: projectContext(),
+      saveLabel: '保存到世界观',
+      onSave: async (parsed) => {
+        const text = (parsed.data && parsed.data.worldview) || parsed.content || '';
+        await api(`/api/projects/${p.id}`, 'PUT', { worldview: text });
+        toast('已保存到世界观', 'success');
+        await refreshProject();
+      }
+    });
+  };
+}
+
+/* ------------------------------ 角色 ------------------------------ */
+
+function renderCharacters() {
+  const p = state.project;
+  const cards = p.characters.length
+    ? p.characters
+        .map(
+          (c) => `
+      <div class="char-card">
+        <div class="char-head">
+          <div class="avatar">${h((c.name || '?').slice(0, 1))}</div>
+          <div>
+            <div class="char-name">${h(c.name)}</div>
+            <div class="char-role">${h(c.role || '')}${c.age ? ' · ' + h(c.age) + '岁' : ''}${c.gender ? ' · ' + h(c.gender) : ''}</div>
+          </div>
+        </div>
+        <div class="char-line"><b>性格：</b>${h(c.personality || '未填写')}</div>
+        <div class="char-line"><b>背景：</b>${h(truncate(c.background, 60))}</div>
+        <div class="char-line"><b>弧光：</b>${h(truncate(c.arc, 60))}</div>
+        <div class="char-actions">
+          <button class="btn btn-sm btn-ai" data-ai-expand="${c.id}">AI 扩写</button>
+          <button class="btn btn-sm" data-edit="${c.id}">编辑</button>
+          <button class="btn btn-sm btn-ghost" data-del="${c.id}">删除</button>
+        </div>
+      </div>`
+        )
+        .join('')
+    : `<div class="empty" style="grid-column:1/-1">还没有角色，先添加一个主角吧</div>`;
+
+  $('#tabCharacters').innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">角色档案</h1>
+        <p class="page-sub">AI 可补全人设、设计反差、批量生成配角团</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-ai" id="charBatch">AI 生成配角团</button>
+        <button class="btn btn-primary" id="charAdd">新增角色</button>
+      </div>
+    </div>
+    <div class="char-grid">${cards}</div>`;
+
+  $('#charAdd').onclick = () => openCharacterForm();
+  $('#charBatch').onclick = () => aiBatchCharacters();
+
+  $$('[data-edit]', $('#tabCharacters')).forEach((b) => {
+    b.onclick = () => openCharacterForm(state.project.characters.find((c) => c.id === b.dataset.edit));
+  });
+  $$('[data-del]', $('#tabCharacters')).forEach((b) => {
+    b.onclick = async () => {
+      if (!(await confirmDialog('删除该角色会同时删除与之相关的所有关系。确定删除？'))) return;
+      await api(`/api/projects/${state.project.id}/characters/${b.dataset.del}`, 'DELETE');
+      toast('已删除', 'success');
+      refreshProject();
+    };
+  });
+  $$('[data-ai-expand]', $('#tabCharacters')).forEach((b) => {
+    b.onclick = () => aiExpandCharacter(state.project.characters.find((c) => c.id === b.dataset.aiExpand));
+  });
+}
+
+function openCharacterForm(character) {
+  const editing = Boolean(character);
+  const c = character || {};
+  const { root, close } = openModal({
+    title: editing ? '编辑角色' : '新增角色',
+    body: `
+      <div class="form-row">
+        <div class="field"><label>姓名 *</label><input class="input" id="cName" value="${h(c.name || '')}" /></div>
+        <div class="field"><label>定位</label>
+          <select class="select" id="cRole">
+            ${['主角', '女主', '反派', '重要配角', '配角', '龙套'].map((r) => `<option ${c.role === r ? 'selected' : ''}>${r}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field"><label>年龄</label><input class="input" id="cAge" value="${h(c.age || '')}" /></div>
+        <div class="field"><label>性别</label><input class="input" id="cGender" value="${h(c.gender || '')}" /></div>
+      </div>
+      <div class="field"><label>性格</label><textarea class="textarea" id="cPersonality" style="min-height:60px">${h(c.personality || '')}</textarea></div>
+      <div class="field"><label>成长背景</label><textarea class="textarea" id="cBackground" style="min-height:60px">${h(c.background || '')}</textarea></div>
+      <div class="field"><label>人物弧光</label><textarea class="textarea" id="cArc" style="min-height:60px">${h(c.arc || '')}</textarea></div>
+      <div class="field"><label>备注</label><textarea class="textarea" id="cNotes" style="min-height:60px">${h(c.notes || '')}</textarea></div>`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="cSave">保存</button>`
+  });
+
+  $('#cSave', root).onclick = async () => {
+    const name = $('#cName', root).value.trim();
+    if (!name) return toast('请填写姓名', 'error');
+    const body = {
+      name,
+      role: $('#cRole', root).value,
+      age: $('#cAge', root).value.trim(),
+      gender: $('#cGender', root).value.trim(),
+      personality: $('#cPersonality', root).value,
+      background: $('#cBackground', root).value,
+      arc: $('#cArc', root).value,
+      notes: $('#cNotes', root).value
+    };
+    try {
+      if (editing) await api(`/api/projects/${state.project.id}/characters/${character.id}`, 'PUT', body);
+      else await api(`/api/projects/${state.project.id}/characters`, 'POST', body);
+      close();
+      toast('已保存', 'success');
+      refreshProject();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
+/** 角色人设扩写 */
+function aiExpandCharacter(character) {
+  const p = state.project;
+  openAIPanel({
+    title: `AI 扩写 · ${character.name}`,
+    scene: 'character_expand',
+    inputLabel: '想让 AI 重点补全什么？（可点预设）',
+    placeholder: '例如：补全他的童年创伤，以及这种创伤如何影响他对待感情',
+    presets: ['补全人设背景', '设计人物弧光', '增加反差设定', '生成经典台词'],
+    defaultInput: `角色名：${character.name}\n定位：${character.role || '未定'}\n现有性格：${character.personality || '暂无'}\n现有背景：${character.background || '暂无'}\n作品：${p.name}（${p.genre || '未定题材'}）`,
+    context: projectContext(),
+    saveLabel: '保存到角色档案',
+    onSave: async (parsed) => {
+      const d = parsed.data || {};
+      const patch = {};
+      ['personality', 'background', 'arc', 'appearance', 'secrets'].forEach((f) => {
+        if (d[f]) patch[f] = d[f];
+      });
+      // 口头禅与补充信息拼进备注，保留可读性
+      const extra = [];
+      if (Array.isArray(d.quotes) && d.quotes.length) extra.push(`口头禅：${d.quotes.join(' / ')}`);
+      if (d.notes) extra.push(d.notes);
+      if (!Object.keys(patch).length && !extra.length) extra.push(parsed.content || '');
+      if (extra.length) {
+        patch.notes = [character.notes, ...extra].filter(Boolean).join('\n');
+      }
+      await api(`/api/projects/${p.id}/characters/${character.id}`, 'PUT', patch);
+      toast('已保存到角色档案', 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/** 批量生成配角团 */
+function aiBatchCharacters() {
+  const p = state.project;
+  const protagonist = p.characters.find((c) => c.role === '主角') || p.characters[0];
+  openAIPanel({
+    title: 'AI 生成配角团',
+    scene: 'character_batch',
+    inputLabel: '配角团需求',
+    placeholder: '例如：需要一个亦正亦邪的师兄，一个嘴硬心软的医女，一个看似忠心的叛徒',
+    presets: ['生成 3 个互补配角', '围绕主角生成对手阵营', '设计一个叛徒与一个忠仆', '生成感情线助攻团'],
+    defaultInput: `主角：${protagonist ? protagonist.name + '（' + (protagonist.personality || '性格未定') + '）' : '尚未创建主角'}\n作品：${p.name}（${p.genre || '未定题材'}）`,
+    context: projectContext(),
+    saveLabel: '批量添加到角色列表',
+    onSave: async (parsed) => {
+      const list = (parsed.data && parsed.data.characters) || [];
+      if (!list.length) throw new Error('AI 没有返回可用的角色数据');
+      await api(`/api/projects/${p.id}/characters/batch`, 'POST', { characters: list });
+      toast(`已添加 ${list.length} 个角色`, 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/* ------------------------------ 关系图 ------------------------------ */
+
+function renderRelations() {
+  const p = state.project;
+  const chars = p.characters;
+  const width = 800;
+  const height = 460;
+  const cx = width / 2;
+  const cy = height / 2;
+  const radius = Math.max(90, Math.min(170, 30 + chars.length * 22));
+
+  const pos = {};
+  chars.forEach((c, i) => {
+    const angle = (Math.PI * 2 * i) / Math.max(1, chars.length) - Math.PI / 2;
+    pos[c.id] = {
+      x: chars.length === 1 ? cx : cx + radius * Math.cos(angle),
+      y: chars.length === 1 ? cy : cy + radius * Math.sin(angle)
+    };
+  });
+
+  const edges = p.relations
+    .filter((r) => pos[r.from] && pos[r.to])
+    .map((r) => {
+      const a = pos[r.from];
+      const b = pos[r.to];
+      // 缩短线段，避免压住节点圆
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const pad = 26;
+      const x1 = a.x + (dx / len) * pad;
+      const y1 = a.y + (dy / len) * pad;
+      const x2 = b.x - (dx / len) * pad;
+      const y2 = b.y - (dy / len) * pad;
+      return { r, x1, y1, x2, y2, mx: (x1 + x2) / 2, my: (y1 + y2) / 2 };
+    });
+
+  const svg = `
+    <svg viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
+      ${edges
+        .map(
+          (e) => `
+        <line class="edge-line ${state.selectedRelationId === e.r.id ? 'active' : ''}"
+              data-rel="${e.r.id}" x1="${e.x1}" y1="${e.y1}" x2="${e.x2}" y2="${e.y2}" />
+        <text class="edge-label" x="${e.mx}" y="${e.my - 5}">${h(e.r.type || '')}</text>`
+        )
+        .join('')}
+      ${chars
+        .map(
+          (c) => `
+        <circle class="node-circle" data-char="${c.id}" cx="${pos[c.id].x}" cy="${pos[c.id].y}" r="24" />
+        <text class="node-label" x="${pos[c.id].x}" y="${pos[c.id].y + 4}">${h(truncate(c.name, 4))}</text>`
+        )
+        .join('')}
+    </svg>`;
+
+  const rel = p.relations.find((r) => r.id === state.selectedRelationId);
+  const nameOf = (id) => (chars.find((c) => c.id === id) || {}).name || '未知';
+
+  const detail = rel
+    ? `<div class="panel" style="margin-top:14px">
+        <div class="panel-title">
+          <span>${h(nameOf(rel.from))} → ${h(nameOf(rel.to))} · ${h(rel.type)}</span>
+          <button class="btn btn-sm" id="relEdit">编辑</button>
+        </div>
+        <p style="font-size:13px;color:#6b7280;margin:0 0 12px">${h(rel.description || '暂无关系描述')}</p>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-sm btn-ai" id="relCp">AI 设计感情线</button>
+          <button class="btn btn-sm btn-ai" id="relAdvice">AI 关系合理化建议</button>
+          <button class="btn btn-sm btn-ai" id="relTriangle">AI 多角恋拉扯</button>
+        </div>
+      </div>`
+    : `<p class="hint" style="margin-top:10px">点击图中的连线查看关系详情</p>`;
+
+  $('#tabRelations').innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">人物关系</h1>
+        <p class="page-sub">点击连线选中关系，可让 AI 设计感情线、合理化建议或多角拉扯</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-primary" id="relAdd">新增关系</button>
+      </div>
+    </div>
+    <div class="relation-layout">
+      <div>
+        <div class="graph-wrap">${chars.length ? svg : '<div class="empty" style="margin:20px">还没有角色，无法绘制关系图</div>'}</div>
+        ${detail}
+      </div>
+      <div class="panel">
+        <div class="panel-title">关系列表</div>
+        <div class="rel-list">
+          ${
+            p.relations.length
+              ? p.relations
+                  .map(
+                    (r) => `
+              <div class="rel-item ${state.selectedRelationId === r.id ? 'active' : ''}" data-sel="${r.id}">
+                <div class="pair">${h(nameOf(r.from))} → ${h(nameOf(r.to))}</div>
+                <div class="type">${h(r.type || '')}</div>
+              </div>`
+                  )
+                  .join('')
+              : '<p class="hint">还没有关系记录</p>'
+          }
+        </div>
+      </div>
+    </div>`;
+
+  $('#relAdd').onclick = () => openRelationForm();
+  $$('[data-sel]', $('#tabRelations')).forEach((el) => {
+    el.onclick = () => {
+      state.selectedRelationId = el.dataset.sel;
+      renderRelations();
+    };
+  });
+  $$('.edge-line', $('#tabRelations')).forEach((el) => {
+    el.onclick = () => {
+      state.selectedRelationId = el.dataset.rel;
+      renderRelations();
+    };
+  });
+  $$('.node-circle', $('#tabRelations')).forEach((el) => {
+    el.onclick = () => {
+      const c = state.project.characters.find((x) => x.id === el.dataset.char);
+      openCharacterForm(c);
+    };
+  });
+
+  if (rel) {
+    $('#relEdit').onclick = () => openRelationForm(rel);
+    $('#relCp').onclick = () => aiCpDesign(rel);
+    $('#relAdvice').onclick = () => aiRelationAdvice(rel);
+    $('#relTriangle').onclick = () => aiLoveTriangle(rel);
+  }
+}
+
+function openRelationForm(relation) {
+  const p = state.project;
+  if (p.characters.length < 2) return toast('至少需要两个角色才能建立关系', 'error');
+  const editing = Boolean(relation);
+  const r = relation || {};
+  const options = p.characters
+    .map((c) => `<option value="${c.id}" ${r.from === c.id ? 'selected' : ''}>${h(c.name)}</option>`)
+    .join('');
+  const optionsTo = p.characters
+    .map((c) => `<option value="${c.id}" ${r.to === c.id ? 'selected' : ''}>${h(c.name)}</option>`)
+    .join('');
+
+  const { root, close } = openModal({
+    title: editing ? '编辑关系' : '新增关系',
+    body: `
+      <div class="form-row">
+        <div class="field"><label>从</label><select class="select" id="rFrom">${options}</select></div>
+        <div class="field"><label>到</label><select class="select" id="rTo">${optionsTo}</select></div>
+      </div>
+      <div class="field"><label>关系类型</label>
+        <input class="input" id="rType" value="${h(r.type || '')}" placeholder="恋人 / 师徒 / 宿敌 / 兄妹…" />
+      </div>
+      <div class="field"><label>关系描述</label><textarea class="textarea" id="rDesc" style="min-height:80px">${h(r.description || '')}</textarea></div>`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="rSave">保存</button>`
+  });
+
+  $('#rSave', root).onclick = async () => {
+    const body = {
+      from: $('#rFrom', root).value,
+      to: $('#rTo', root).value,
+      type: $('#rType', root).value.trim() || '朋友',
+      description: $('#rDesc', root).value
+    };
+    if (body.from === body.to) return toast('关系两端不能是同一个角色', 'error');
+    try {
+      if (editing) await api(`/api/projects/${p.id}/relations/${relation.id}`, 'PUT', body);
+      else await api(`/api/projects/${p.id}/relations`, 'POST', body);
+      close();
+      toast('已保存', 'success');
+      refreshProject();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
+/** CP 感情线设计 */
+function aiCpDesign(relation) {
+  const p = state.project;
+  const a = p.characters.find((c) => c.id === relation.from);
+  const b = p.characters.find((c) => c.id === relation.to);
+  const nameA = a ? a.name : '角色A';
+  const nameB = b ? b.name : '角色B';
+
+  openAIPanel({
+    title: `AI 设计感情线 · ${nameA} × ${nameB}`,
+    scene: 'cp_design',
+    inputLabel: '感情线类型与偏好',
+    placeholder: '例如：破镜重圆，中间有一次致命误会',
+    presets: ['甜宠', '虐恋', '破镜重圆', '相爱相杀', '暗恋成真'],
+    defaultInput: `${nameA} × ${nameB}，当前关系：${relation.type || '未定义'}。${relation.description || ''}`,
+    context: {
+      ...projectContext(),
+      focusCharacters: [a, b].filter(Boolean).map((c) => ({
+        name: c.name,
+        role: c.role,
+        personality: c.personality,
+        background: c.background,
+        arc: c.arc
+      }))
+    },
+    saveLabel: '添加到剧情时间线',
+    onSave: async (parsed) => {
+      const stages = (parsed.data && parsed.data.stages) || [];
+      if (!stages.length) throw new Error('AI 没有返回可用的感情节点');
+      const nodes = stages.map((s, i) => ({
+        title: s.title || `感情节点 ${i + 1}`,
+        chapter: Number(s.chapter) || p.timeline.length + i + 1,
+        summary: s.summary || '',
+        detail: [s.detail, s.keyScene ? `高光场景：${s.keyScene}` : '', s.favorability ? `好感度：${s.favorability}` : '']
+          .filter(Boolean)
+          .join('\n'),
+        characters: [relation.from, relation.to]
+      }));
+      await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes });
+      toast(`已添加 ${nodes.length} 个感情节点到时间线`, 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/** 关系合理化建议 */
+function aiRelationAdvice(relation) {
+  const p = state.project;
+  const nameOf = (id) => (p.characters.find((c) => c.id === id) || {}).name || id;
+  openAIPanel({
+    title: 'AI 关系合理化建议',
+    scene: 'relation_advice',
+    inputLabel: '关注点',
+    placeholder: '例如：这段师徒关系的转变是否太突兀',
+    presets: ['检查这段关系是否符合人设', '设计更合理的矛盾冲突', '补充关系转变的过渡'],
+    defaultInput: `${nameOf(relation.from)} → ${nameOf(relation.to)}：${relation.type}。${relation.description || '暂无描述'}`,
+    context: projectContext(),
+    canSave: false
+  });
+}
+
+/** 多角恋拉扯 */
+function aiLoveTriangle(relation) {
+  const p = state.project;
+  const nameOf = (id) => (p.characters.find((c) => c.id === id) || {}).name || id;
+  openAIPanel({
+    title: 'AI 多角恋拉扯设计',
+    scene: 'love_triangle',
+    inputLabel: '说明三角/多角关系',
+    placeholder: '例如：A 与 B 是旧爱，C 是后来者，C 与 A 有利益绑定',
+    presets: ['设计一场修罗场', '设计两次拉扯与一次摊牌', '让每个人物都显得有理'],
+    defaultInput: `核心关系：${nameOf(relation.from)} → ${nameOf(relation.to)}（${relation.type}）。${relation.description || ''}`,
+    context: projectContext(),
+    saveLabel: '添加为剧情节点',
+    onSave: async (parsed) => {
+      const scenes = (parsed.data && parsed.data.scenes) || [];
+      if (!scenes.length) throw new Error('AI 没有返回可用的桥段');
+      const nodes = scenes.map((s, i) => ({
+        title: s.title || `拉扯桥段 ${i + 1}`,
+        chapter: p.timeline.length + i + 1,
+        summary: s.summary || '',
+        detail: s.detail || '',
+        characters: [relation.from, relation.to]
+      }));
+      await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes });
+      toast(`已添加 ${nodes.length} 个桥段`, 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/* ------------------------------ 时间线 ------------------------------ */
+
+function renderTimeline() {
+  const p = state.project;
+  const nodes = [...p.timeline].sort((a, b) => (a.chapter || 0) - (b.chapter || 0));
+  const nameOf = (id) => (p.characters.find((c) => c.id === id) || {}).name || '';
+
+  $('#tabTimeline').innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">剧情时间线</h1>
+        <p class="page-sub">共 ${nodes.length} 个节点，AI 可扩写单章、续写节点、优化节奏</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-ai" id="tlContinue">AI 续写节点</button>
+        <button class="btn btn-ai" id="tlPolish">一键优化节奏</button>
+        <button class="btn btn-primary" id="tlAdd">新增节点</button>
+      </div>
+    </div>
+    <div class="timeline">
+      ${
+        nodes.length
+          ? nodes
+              .map(
+                (n) => `
+        <div class="tl-node">
+          <div class="tl-card">
+            <div class="tl-head">
+              <span class="tl-chapter">第 ${n.chapter || '?'} 章</span>
+              <span class="tl-title">${h(n.title)}</span>
+              ${n.characters && n.characters.length ? n.characters.map((cid) => `<span class="tag">${h(nameOf(cid))}</span>`).join('') : ''}
+            </div>
+            ${n.summary ? `<div class="tl-summary">${h(n.summary)}</div>` : ''}
+            ${n.detail ? `<div class="tl-detail">${h(n.detail)}</div>` : ''}
+            ${n.foreshadowing ? `<div class="tl-foreshadow">伏笔：${h(n.foreshadowing)}</div>` : ''}
+            <div class="tl-actions">
+              <button class="btn btn-sm btn-ai" data-ai-node="${n.id}">AI 扩写</button>
+              <button class="btn btn-sm btn-ai" data-ai-trope="${n.id}">AI 桥段</button>
+              <button class="btn btn-sm btn-ai" data-ai-foreshadow="${n.id}">AI 伏笔</button>
+              <button class="btn btn-sm" data-edit-node="${n.id}">编辑</button>
+              <button class="btn btn-sm btn-ghost" data-del-node="${n.id}">删除</button>
+            </div>
+          </div>
+        </div>`
+              )
+              .join('')
+          : `<div class="empty">还没有剧情节点，点击「新增节点」或让 AI 续写</div>`
+      }
+    </div>`;
+
+  $('#tlAdd').onclick = () => openNodeForm();
+  $('#tlContinue').onclick = aiContinueTimeline;
+  $('#tlPolish').onclick = aiPolishTimeline;
+
+  $$('[data-edit-node]', $('#tabTimeline')).forEach((b) => {
+    b.onclick = () => openNodeForm(p.timeline.find((n) => n.id === b.dataset.editNode));
+  });
+  $$('[data-del-node]', $('#tabTimeline')).forEach((b) => {
+    b.onclick = async () => {
+      if (!(await confirmDialog('确定删除该剧情节点？'))) return;
+      await api(`/api/projects/${p.id}/timeline/${b.dataset.delNode}`, 'DELETE');
+      toast('已删除', 'success');
+      refreshProject();
+    };
+  });
+  $$('[data-ai-node]', $('#tabTimeline')).forEach((b) => {
+    b.onclick = () => aiExpandNode(p.timeline.find((n) => n.id === b.dataset.aiNode));
+  });
+  $$('[data-ai-trope]', $('#tabTimeline')).forEach((b) => {
+    b.onclick = () => aiGenerateTrope(p.timeline.find((n) => n.id === b.dataset.aiTrope));
+  });
+  $$('[data-ai-foreshadow]', $('#tabTimeline')).forEach((b) => {
+    b.onclick = () => aiForeshadow(p.timeline.find((n) => n.id === b.dataset.aiForeshadow));
+  });
+}
+
+function openNodeForm(node) {
+  const p = state.project;
+  const editing = Boolean(node);
+  const n = node || {};
+  const charOptions = p.characters
+    .map(
+      (c) =>
+        `<label style="display:inline-flex;align-items:center;gap:4px;margin-right:12px;font-size:13px">
+          <input type="checkbox" value="${c.id}" ${(n.characters || []).includes(c.id) ? 'checked' : ''} /> ${h(c.name)}
+        </label>`
+    )
+    .join('');
+
+  const { root, close } = openModal({
+    title: editing ? '编辑剧情节点' : '新增剧情节点',
+    wide: true,
+    body: `
+      <div class="form-row">
+        <div class="field" style="flex:2"><label>节点标题 *</label><input class="input" id="nTitle" value="${h(n.title || '')}" /></div>
+        <div class="field"><label>章节号</label><input class="input" id="nChapter" type="number" value="${n.chapter || p.timeline.length + 1}" /></div>
+      </div>
+      <div class="field"><label>节点概述</label><textarea class="textarea" id="nSummary" style="min-height:60px">${h(n.summary || '')}</textarea></div>
+      <div class="field"><label>详细剧情</label><textarea class="textarea" id="nDetail" style="min-height:140px">${h(n.detail || '')}</textarea></div>
+      <div class="field"><label>伏笔</label><textarea class="textarea" id="nForeshadow" style="min-height:60px">${h(n.foreshadowing || '')}</textarea></div>
+      <div class="field"><label>涉及角色</label><div id="nChars">${charOptions || '<span class="hint">暂无角色</span>'}</div></div>`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="nSave">保存</button>`
+  });
+
+  $('#nSave', root).onclick = async () => {
+    const title = $('#nTitle', root).value.trim();
+    if (!title) return toast('请填写节点标题', 'error');
+    const body = {
+      title,
+      chapter: Number($('#nChapter', root).value) || p.timeline.length + 1,
+      summary: $('#nSummary', root).value,
+      detail: $('#nDetail', root).value,
+      foreshadowing: $('#nForeshadow', root).value,
+      characters: $$('#nChars input:checked', root).map((i) => i.value)
+    };
+    try {
+      if (editing) await api(`/api/projects/${p.id}/timeline/${node.id}`, 'PUT', body);
+      else await api(`/api/projects/${p.id}/timeline`, 'POST', body);
+      close();
+      toast('已保存', 'success');
+      refreshProject();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
+/** 单章剧情扩写 */
+function aiExpandNode(node) {
+  const p = state.project;
+  openAIPanel({
+    title: `AI 扩写 · ${node.title}`,
+    scene: 'chapter_expand',
+    inputLabel: '扩写要求',
+    placeholder: '例如：重点写两人的对峙，加入一段雨夜场景',
+    presets: ['扩写剧情详情', '生成对话片段', '设计场景描写', '补足情绪转折'],
+    defaultInput: `节点：${node.title}（第 ${node.chapter} 章）\n概述：${node.summary || '暂无'}\n现有内容：${node.detail || '暂无'}`,
+    context: projectContext(),
+    saveLabel: '保存到该节点',
+    onSave: async (parsed) => {
+      const d = parsed.data || {};
+      const detail = d.detail || parsed.content || '';
+      const patch = { detail };
+      if (d.scene) patch.summary = node.summary || d.scene.slice(0, 80);
+      await api(`/api/projects/${p.id}/timeline/${node.id}`, 'PUT', patch);
+      toast('已保存到节点详情', 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/** 桥段生成 */
+function aiGenerateTrope(node) {
+  const p = state.project;
+  openAIPanel({
+    title: `AI 桥段 · ${node.title}`,
+    scene: 'trope_generate',
+    inputLabel: '桥段类型与要求',
+    placeholder: '例如：在这一章安排一次决裂，原因是误以为对方背叛',
+    presets: ['告白', '决裂', '重逢', '打脸'],
+    defaultInput: `所在节点：${node.title}（第 ${node.chapter} 章）\n概述：${node.summary || '暂无'}`,
+    context: projectContext(),
+    saveLabel: '添加为剧情节点',
+    onSave: async (parsed) => {
+      const beats = (parsed.data && parsed.data.beats) || [];
+      if (!beats.length) throw new Error('AI 没有返回可用的桥段');
+      const nodes = beats.map((b, i) => ({
+        title: b.title || `桥段 ${i + 1}`,
+        chapter: (Number(node.chapter) || 1) + i + 1,
+        summary: b.summary || '',
+        detail: b.detail || ''
+      }));
+      await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes });
+      toast(`已添加 ${nodes.length} 个桥段节点`, 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/** 伏笔埋设 */
+function aiForeshadow(node) {
+  const p = state.project;
+  openAIPanel({
+    title: `AI 伏笔 · ${node.title}`,
+    scene: 'foreshadow',
+    inputLabel: '伏笔方向（可留空让 AI 自主设计）',
+    placeholder: '例如：为后期主角身份反转做铺垫',
+    presets: ['为身份反转埋线', '为感情线埋伏笔', '埋一个道具伏笔', '设计一个双关台词伏笔'],
+    defaultInput: `节点：${node.title}（第 ${node.chapter} 章）\n概述：${node.summary || '暂无'}\n现有伏笔：${node.foreshadowing || '暂无'}`,
+    context: projectContext(),
+    saveLabel: '保存到该节点伏笔',
+    onSave: async (parsed) => {
+      const d = parsed.data || {};
+      const text = d.foreshadowing || parsed.content || '';
+      await api(`/api/projects/${p.id}/timeline/${node.id}`, 'PUT', { foreshadowing: text });
+      toast('已保存伏笔', 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/** 续写节点 */
+function aiContinueTimeline() {
+  const p = state.project;
+  if (!p.timeline.length) return toast('先创建至少一个剧情节点，AI 才能续写', 'error');
+  openAIPanel({
+    title: 'AI 续写剧情节点',
+    scene: 'timeline_continue',
+    inputLabel: '续写方向（可留空）',
+    placeholder: '例如：接下来进入宗门大比，主角必须隐藏实力',
+    presets: ['自然推进主线', '制造一次小高潮', '转入感情线', '埋下新反派线索'],
+    defaultInput: '请基于现有时间线自然续写后续剧情节点。',
+    context: projectContext(),
+    saveLabel: '批量插入时间线',
+    onSave: async (parsed) => {
+      const list = (parsed.data && parsed.data.nodes) || [];
+      if (!list.length) throw new Error('AI 没有返回可用的节点');
+      if (!(await confirmDialog(`将插入 ${list.length} 个新节点到时间线末尾，是否继续？`, '插入'))) return;
+      const base = p.timeline.reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
+      const nodes = list.map((n, i) => ({
+        title: n.title || `续写节点 ${i + 1}`,
+        chapter: Number(n.chapter) || base + i + 1,
+        summary: n.summary || '',
+        detail: n.detail || '',
+        foreshadowing: n.foreshadowing || ''
+      }));
+      await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes });
+      toast(`已插入 ${nodes.length} 个节点`, 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/** 一键优化节奏 */
+function aiPolishTimeline() {
+  const p = state.project;
+  openAIPanel({
+    title: 'AI 一键优化节奏',
+    scene: 'outline_polish',
+    inputLabel: '优化侧重',
+    placeholder: '例如：前半段太拖，希望尽快进入冲突',
+    presets: ['整体节奏诊断', '删减冗余情节', '补充过渡节点', '加强章节钩子'],
+    defaultInput: '请分析现有时间线的剧情密度与起伏节奏，给出调整建议。',
+    context: projectContext(),
+    saveLabel: '插入建议的新增节点',
+    optionalSave: true,
+    onSave: async (parsed) => {
+      const list = (parsed.data && parsed.data.addNodes) || [];
+      if (!list.length) return toast('本次建议没有新增节点可插入', '');
+      const base = p.timeline.reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
+      const nodes = list.map((n, i) => ({
+        title: n.title || `过渡节点 ${i + 1}`,
+        chapter: Number(n.chapter) || base + i + 1,
+        summary: n.summary || '',
+        detail: n.detail || ''
+      }));
+      await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes });
+      toast(`已插入 ${nodes.length} 个建议节点`, 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/* ------------------------------ 全局 AI 工具箱 ------------------------------ */
+
+function handleGlobalAiAction(action) {
+  if (action === 'outline') return aiGenerateOutline();
+  if (action === 'worldview') return aiGlobalWorldview();
+  if (action === 'fragment') return aiFragmentSort();
+  if (action === 'consistency') return aiConsistencyCheck();
+  if (action === 'review') return aiProjectReview();
+  if (action === 'history') return openHistory();
+  if (action === 'prompts') return openPromptsEditor();
+}
+
+/** 整体大纲生成 → 创建新项目 */
+function aiGenerateOutline() {
+  openAIPanel({
+    title: 'AI 生成整体大纲',
+    scene: 'outline_generate',
+    inputLabel: '作品信息（作品名 / 梗概 / 题材 / 核心CP）',
+    placeholder: '例如：作品名《长夜将明》，落魄剑客复仇，古风悬疑，CP 沈砚×苏晚',
+    presets: ['三幕式复仇爽文', '古风权谋虐恋', '都市悬疑群像', '仙侠升级流'],
+    defaultInput: '',
+    saveLabel: '创建为新项目',
+    onSave: async (parsed) => {
+      const d = parsed.data || {};
+      const title = parsed.title || 'AI 大纲作品';
+      const project = await api('/api/projects', 'POST', {
+        name: title,
+        summary: parsed.coreConflict || d.coreConflict || '',
+        genre: '',
+        coreCouple: ''
+      });
+      // 写入世界观/大纲正文
+      await api(`/api/projects/${project.id}`, 'PUT', { worldview: parsed.content || '' });
+
+      // 角色
+      if (Array.isArray(d.characters) && d.characters.length) {
+        await api(`/api/projects/${project.id}/characters/batch`, 'POST', { characters: d.characters });
+      }
+      // 三幕关键节点 → 时间线
+      const nodes = [];
+      let chapter = 1;
+      (d.acts || []).forEach((act) => {
+        (act.keyNodes || []).forEach((kn) => {
+          nodes.push({
+            title: kn.title || '未命名节点',
+            chapter: chapter++,
+            summary: `${act.name || ''}：${kn.summary || ''}`,
+            detail: kn.summary || ''
+          });
+        });
+      });
+      if (nodes.length) {
+        await api(`/api/projects/${project.id}/timeline/batch`, 'POST', { nodes });
+      }
+      toast('新项目已创建', 'success');
+      await loadProjects();
+      openProject(project.id);
+    }
+  });
+}
+
+/** 世界观扩写（无项目时也可用） */
+function aiGlobalWorldview() {
+  const p = state.project;
+  openAIPanel({
+    title: 'AI 世界观扩写',
+    scene: 'worldview_expand',
+    inputLabel: '设定基础与补充要求',
+    placeholder: '例如：一个灵气枯竭的修仙世界，宗门靠垄断灵脉维持统治',
+    presets: ['补全时代背景', '设计势力分布', '补充世界规则', '设计禁忌与代价'],
+    defaultInput: p ? `${p.name}：${p.summary || '暂无梗概'}\n现有设定：${(p.worldview || '暂无').slice(0, 600)}` : '',
+    context: p ? projectContext() : '',
+    saveLabel: p ? '保存到当前项目世界观' : '仅查看结果',
+    canSave: Boolean(p),
+    onSave: async (parsed) => {
+      const text = (parsed.data && parsed.data.worldview) || parsed.content || '';
+      await api(`/api/projects/${p.id}`, 'PUT', { worldview: text });
+      toast('已保存到世界观', 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/** 碎片整理 → 一键导入 */
+function aiFragmentSort() {
+  const p = state.project;
+  if (!p) return toast('请先打开一个作品，再整理碎片', 'error');
+  openAIPanel({
+    title: 'AI 一键整理碎片',
+    scene: 'fragment_sort',
+    inputLabel: '粘贴零散笔记、剧情碎片、灵感片段',
+    placeholder: '把想到的角色设定、关系、剧情桥段随手贴进来，AI 会自动分类成结构化内容',
+    presets: [],
+    defaultInput: '',
+    inputRows: 10,
+    context: projectContext(),
+    saveLabel: '一键导入当前项目',
+    onSave: async (parsed) => {
+      const d = parsed.data || {};
+      let charCount = 0;
+      let relCount = 0;
+      let nodeCount = 0;
+
+      // 先补角色，建立「名字 → ID」映射
+      const nameToId = {};
+      p.characters.forEach((c) => { nameToId[c.name] = c.id; });
+
+      const newChars = (d.characters || []).filter((c) => c && c.name);
+      if (newChars.length) {
+        const created = await api(`/api/projects/${p.id}/characters/batch`, 'POST', { characters: newChars });
+        created.forEach((c) => { nameToId[c.name] = c.id; });
+        charCount = created.length;
+      }
+
+      const rels = (d.relations || [])
+        .map((r) => ({
+          from: nameToId[r.from],
+          to: nameToId[r.to],
+          type: r.type,
+          description: r.description
+        }))
+        .filter((r) => r.from && r.to);
+      if (rels.length) {
+        const created = await api(`/api/projects/${p.id}/relations/batch`, 'POST', { relations: rels });
+        relCount = created.length;
+      }
+
+      const nodes = (d.timeline || []).filter((n) => n && n.title);
+      if (nodes.length) {
+        const base = p.timeline.reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
+        const payload = nodes.map((n, i) => ({
+          title: n.title,
+          chapter: Number(n.chapter) || base + i + 1,
+          summary: n.summary || '',
+          detail: n.detail || ''
+        }));
+        const created = await api(`/api/projects/${p.id}/timeline/batch`, 'POST', { nodes: payload });
+        nodeCount = created.length;
+      }
+
+      toast(`导入完成：角色 ${charCount}、关系 ${relCount}、节点 ${nodeCount}`, 'success');
+      await refreshProject();
+    }
+  });
+}
+
+/** 人设一致性校验 */
+function aiConsistencyCheck() {
+  const p = state.project;
+  if (!p) return toast('请先打开一个作品', 'error');
+  openAIPanel({
+    title: 'AI 人设一致性校验',
+    scene: 'consistency_check',
+    inputLabel: '特别关注（可留空）',
+    placeholder: '例如：重点检查女主在前后章节的性格是否一致',
+    presets: ['扫描全部角色', '重点检查主角', '检查感情线逻辑'],
+    defaultInput: '请扫描当前作品的所有角色设定与剧情节点，找出人设矛盾与逻辑 bug。',
+    context: projectContext(),
+    canSave: false
+  });
+}
+
+/** 项目整体优化建议 */
+function aiProjectReview() {
+  const p = state.project;
+  if (!p) return toast('请先打开一个作品', 'error');
+  openAIPanel({
+    title: 'AI 项目整体优化建议',
+    scene: 'project_review',
+    inputLabel: '希望重点关注',
+    placeholder: '例如：更关注感情线节奏，人设其次',
+    presets: ['人设合理性优先', '剧情逻辑优先', '感情线节奏优先', '全面体检'],
+    defaultInput: '请通读当前作品的全部设定，给出人设合理性、剧情逻辑、感情线节奏三方面的修改建议。',
+    context: projectContext(),
+    canSave: false
+  });
+}
+
+/* ------------------------------ AI 设置 ------------------------------ */
+
+async function openAiSettings() {
+  let cfg = state.aiConfig;
+  try {
+    cfg = await api('/api/ai/config');
+  } catch (e) {}
+
+  const { root, close } = openModal({
+    title: 'AI 设置',
+    wide: true,
+    body: `
+      <div class="field" style="display:flex;align-items:center;justify-content:space-between;border:1px solid #e5e7eb;padding:10px 12px;border-radius:8px">
+        <div>
+          <div style="font-size:13px;font-weight:500">启用 AI 功能</div>
+          <div class="hint" style="margin:0">关闭后所有 AI 入口都会隐藏，不影响手动写作</div>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="aiEnabled" ${cfg.enabled ? 'checked' : ''} />
+          <span style="font-size:13px">开启</span>
+        </label>
+      </div>
+
+      <div class="field" style="margin-top:14px">
+        <label>接口地址（兼容 OpenAI 协议）</label>
+        <input class="input" id="aiBaseUrl" value="${h(cfg.base_url || 'https://api.deepseek.com/v1')}" />
+        <div class="hint">DeepSeek：https://api.deepseek.com/v1　Ollama 本地：http://localhost:11434/v1</div>
+      </div>
+
+      <div class="field">
+        <label>API 密钥</label>
+        <input class="input" id="aiKey" type="password" placeholder="${cfg.hasApiKey ? '已配置 ' + h(cfg.apiKeyMask) + '，留空表示不修改' : '请输入 API Key'}" />
+        <div class="hint">密钥只保存在本机 config/ai-config.json，前端不会读取明文</div>
+      </div>
+
+      <div class="form-row">
+        <div class="field">
+          <label>模型名称</label>
+          <input class="input" id="aiModel" value="${h(cfg.model_name || 'deepseek-chat')}" />
+          <div class="hint">DeepSeek：deepseek-chat / deepseek-reasoner</div>
+        </div>
+        <div class="field">
+          <label>最大输出 Token</label>
+          <input class="input" id="aiMaxTokens" type="number" value="${cfg.max_tokens || 2048}" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label>温度（0 更稳定，1 更发散）：<span id="tempVal">${cfg.temperature != null ? cfg.temperature : 0.7}</span></label>
+        <input type="range" id="aiTemp" min="0" max="1" step="0.05" value="${cfg.temperature != null ? cfg.temperature : 0.7}" style="width:100%" />
+      </div>
+
+      <div id="aiTestResult" class="hint"></div>`,
+    footer: `
+      <button class="btn" id="aiTest">连接测试</button>
+      <button class="btn" data-close>取消</button>
+      <button class="btn btn-primary" id="aiSaveCfg">保存</button>`
+  });
+
+  $('#aiTemp', root).oninput = (e) => { $('#tempVal', root).textContent = e.target.value; };
+
+  const collect = () => {
+    const body = {
+      enabled: $('#aiEnabled', root).checked,
+      base_url: $('#aiBaseUrl', root).value.trim(),
+      model_name: $('#aiModel', root).value.trim(),
+      temperature: Number($('#aiTemp', root).value),
+      max_tokens: Number($('#aiMaxTokens', root).value) || 2048
+    };
+    const key = $('#aiKey', root).value.trim();
+    if (key) body.api_key = key;
+    return body;
+  };
+
+  $('#aiSaveCfg', root).onclick = async () => {
+    try {
+      await api('/api/ai/config', 'PUT', collect());
+      await loadAiConfig();
+      toast('AI 配置已保存', 'success');
+      close();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+
+  $('#aiTest', root).onclick = async () => {
+    const box = $('#aiTestResult', root);
+    box.textContent = '正在测试连接…';
+    box.style.color = '#6b7280';
+    try {
+      // 先保存再测试，避免测试的是旧配置
+      await api('/api/ai/config', 'PUT', collect());
+      await loadAiConfig();
+      const data = await api('/api/ai/test', 'POST', {});
+      box.style.color = '#16a34a';
+      box.textContent = `连接成功，耗时 ${data.latency}ms，模型：${data.model}`;
+      toast('连接成功', 'success');
+    } catch (e) {
+      box.style.color = '#dc2626';
+      box.textContent = `连接失败：${e.message}`;
+    }
+  };
+}
+
+/* ------------------------------ 通用 AI 生成面板 ------------------------------ */
+
+/**
+ * @param {object} opts
+ *  title       面板标题
+ *  scene       提示词场景 key
+ *  inputLabel  输入框标题
+ *  placeholder 输入框占位
+ *  presets     预设选项数组
+ *  defaultInput 默认输入
+ *  inputRows   输入框行数
+ *  context     传给模型的上下文
+ *  saveLabel   保存按钮文案
+ *  canSave     是否显示保存按钮，默认 true
+ *  optionalSave 保存按钮为可选操作（无数据时可点）
+ *  onSave      async (parsed, editedText) => void
+ */
+function openAIPanel(opts) {
+  const {
+    title, scene, inputLabel = '需求', placeholder = '', presets = [],
+    defaultInput = '', inputRows = 4, context = '', saveLabel = '保存',
+    canSave = true, optionalSave = false, onSave
+  } = opts;
+
+  const modal = openModal({
+    title,
+    wide: true,
+    body: `
+      <div class="field">
+        <label>${h(inputLabel)}</label>
+        <div class="ai-presets" id="aiPresets">
+          ${presets.map((p) => `<button class="chip" data-preset="${h(p)}">${h(p)}</button>`).join('')}
+        </div>
+        <textarea class="textarea" id="aiInput" rows="${inputRows}" placeholder="${h(placeholder)}" style="min-height:${inputRows * 24}px">${h(defaultInput)}</textarea>
+      </div>
+
+      <div class="field" style="display:flex;align-items:center;gap:8px">
+        <button class="btn btn-primary" id="aiRun">开始生成</button>
+        <button class="btn" id="aiStreamBtn">流式输出：开</button>
+        <span class="hint" style="margin:0" id="aiStatus"></span>
+      </div>
+
+      <div class="field">
+        <label>生成结果（可直接编辑，保存时以这里和下方 JSON 为准）</label>
+        <textarea class="textarea" id="aiResult" style="min-height:220px" placeholder="等待生成…"></textarea>
+      </div>
+
+      <details>
+        <summary style="cursor:pointer;color:#6b7280;font-size:12px">查看 / 编辑结构化 JSON（落库以此为准）</summary>
+        <textarea class="textarea" id="aiJson" style="min-height:180px;margin-top:8px;font-family:Consolas,monospace;font-size:12px"></textarea>
+      </details>
+
+      <div class="ai-meta">
+        <span id="aiMeta"></span>
+        <span id="aiToken"></span>
+      </div>
+
+      <div id="aiError" class="hint" style="color:#dc2626"></div>`,
+    footer: `
+      <button class="btn" data-close>关闭</button>
+      ${canSave ? `<button class="btn btn-primary" id="aiSaveBtn" disabled>${h(saveLabel)}</button>` : ''}`
+  });
+
+  const { root, close } = modal;
+  let parsed = null;
+  let rawText = '';
+  let contentText = '';
+  let busy = false;
+
+  // 预设点选：追加到输入框
+  $$('[data-preset]', root).forEach((btn) => {
+    btn.onclick = () => {
+      const ta = $('#aiInput', root);
+      const text = btn.dataset.preset;
+      ta.value = ta.value.trim() ? `${ta.value.trim()}\n${text}` : text;
+      btn.classList.add('active');
+    };
+  });
+
+  $('#aiStreamBtn', root).onclick = () => {
+    state.streamEnabled = !state.streamEnabled;
+    $('#aiStreamBtn', root).textContent = `流式输出：${state.streamEnabled ? '开' : '关'}`;
+  };
+  $('#aiStreamBtn', root).textContent = `流式输出：${state.streamEnabled ? '开' : '关'}`;
+
+  const setBusy = (v) => {
+    busy = v;
+    $('#aiRun', root).disabled = v;
+    $('#aiStatus', root).textContent = v ? '生成中…' : '';
+  };
+
+  $('#aiRun', root).onclick = async () => {
+    if (busy) return;
+    const input = $('#aiInput', root).value.trim();
+    if (!input) return toast('请先填写需求', 'error');
+    setBusy(true);
+    $('#aiError', root).textContent = '';
+    $('#aiResult', root).value = '';
+    $('#aiJson', root).value = '';
+    $('#aiMeta', root).textContent = '';
+    $('#aiToken', root).textContent = '';
+    const saveBtn = $('#aiSaveBtn', root);
+    if (saveBtn) saveBtn.disabled = true;
+
+    try {
+      if (state.streamEnabled) {
+        const data = await streamGenerate(scene, input, context, (delta) => {
+          const ta = $('#aiResult', root);
+          ta.value += delta;
+          ta.scrollTop = ta.scrollHeight;
+        });
+        rawText = data.raw || '';
+        parsed = data.parsed || null;
+        contentText = (parsed && parsed.content) || rawText;
+        $('#aiResult', root).value = contentText;
+        if (parsed) $('#aiJson', root).value = JSON.stringify(parsed, null, 2);
+        if (data.parseError) $('#aiError', root).textContent = data.parseError;
+      } else {
+        const data = await api('/api/ai/generate', 'POST', { scene, input, context });
+        rawText = data.raw || '';
+        parsed = data.parsed || null;
+        contentText = (parsed && parsed.content) || rawText;
+        $('#aiResult', root).value = contentText;
+        if (parsed) $('#aiJson', root).value = JSON.stringify(parsed, null, 2);
+        if (data.parseError) $('#aiError', root).textContent = data.parseError;
+        if (data.usage) {
+          $('#aiToken', root).textContent = `输入约 ${data.inputTokensEstimate} tokens · 输出 ${data.usage.completion_tokens || '?'} tokens`;
+        }
+      }
+      if (parsed) {
+        $('#aiMeta', root).textContent = `模型输出已解析 · 场景：${scene}`;
+        if (saveBtn) saveBtn.disabled = false;
+      } else {
+        $('#aiMeta', root).textContent = '未能解析为结构化 JSON，你仍可直接编辑文本';
+        if (saveBtn && optionalSave) saveBtn.disabled = false;
+      }
+    } catch (e) {
+      $('#aiError', root).textContent = e.message;
+      toast(e.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveBtn = $('#aiSaveBtn', root);
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      if (busy) return;
+      // JSON 优先；若用户没改 JSON，则把文本编辑同步回 content
+      let payload = null;
+      const jsonText = $('#aiJson', root).value.trim();
+      if (jsonText) {
+        try {
+          payload = JSON.parse(jsonText);
+        } catch (e) {
+          return toast('结构化 JSON 格式有误，请修正后再保存', 'error');
+        }
+      } else if (parsed) {
+        payload = parsed;
+      }
+
+      const edited = $('#aiResult', root).value;
+      if (payload) {
+        if (!payload.content || edited !== contentText) payload.content = edited;
+        payload.data = payload.data || {};
+      } else {
+        payload = { content: edited, data: {} };
+      }
+
+      try {
+        saveBtn.disabled = true;
+        await onSave(payload, edited);
+        close();
+      } catch (e) {
+        saveBtn.disabled = false;
+        toast(e.message || '保存失败', 'error');
+      }
+    };
+  }
+}
+
+/** 流式生成：读取 SSE */
+async function streamGenerate(scene, input, context, onDelta) {
+  const res = await fetch('/api/ai/generate/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scene, input, context })
+  });
+  if (!res.ok) {
+    let msg = '请求失败';
+    try {
+      const j = await res.json();
+      msg = j.message || msg;
+    } catch (e) {}
+    throw new Error(msg);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let final = null;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split('\n\n');
+    buffer = parts.pop() || '';
+    for (const part of parts) {
+      const line = part.trim();
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (payload === '[DONE]') continue;
+      let evt;
+      try {
+        evt = JSON.parse(payload);
+      } catch (e) {
+        continue;
+      }
+      if (evt.type === 'delta') onDelta(evt.text || '');
+      else if (evt.type === 'done') final = evt;
+      else if (evt.type === 'error') throw new Error(evt.message || '生成失败');
+    }
+  }
+  if (!final) throw new Error('生成中断，请重试');
+  return final;
+}
+
+/* ------------------------------ 生成历史 ------------------------------ */
+
+async function openHistory() {
+  let items = [];
+  try {
+    items = await api('/api/ai/history');
+  } catch (e) {
+    toast(e.message, 'error');
+    return;
+  }
+  const { root, close } = openModal({
+    title: 'AI 生成历史（最近 100 条）',
+    wide: true,
+    body: items.length
+      ? `<div class="list-check">${items
+          .map(
+            (it) => `
+        <div class="check-item" style="cursor:pointer" data-his="${it.id}">
+          <div style="flex:1">
+            <div class="t">${h(it.scene)} · ${h(it.model || '')}</div>
+            <div class="s">${h(formatDate(it.at))}</div>
+          </div>
+          <span style="font-size:12px;color:#2563eb">查看</span>
+        </div>`
+          )
+          .join('')}</div>`
+      : '<p class="hint">还没有生成记录</p>',
+    footer: `<button class="btn" data-close>关闭</button>`
+  });
+
+  $$('[data-his]', root).forEach((el) => {
+    el.onclick = () => {
+      const item = items.find((x) => x.id === el.dataset.his);
+      if (!item) return;
+      const sub = openModal({
+        title: `生成记录 · ${item.scene}`,
+        wide: true,
+        body: `<div class="markdown-box" style="max-height:60vh;overflow:auto">${h(item.raw || '')}</div>`,
+        footer: `<button class="btn" data-close>关闭</button>`
+      });
+    };
+  });
+}
+
+/* ------------------------------ 提示词模板 ------------------------------ */
+
+async function openPromptsEditor() {
+  let data;
+  try {
+    data = await api('/api/ai/prompts');
+  } catch (e) {
+    return toast(e.message, 'error');
+  }
+  const scenes = data.scenes || {};
+  const keys = Object.keys(scenes);
+
+  const { root, close } = openModal({
+    title: '提示词模板管理',
+    wide: true,
+    body: `
+      <p class="hint" style="margin-top:0">下面是每个场景的系统提示词，可自行优化。保存后会写入 config/prompts.json。</p>
+      ${keys
+        .map(
+          (k) => `
+        <details style="border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px;margin-bottom:8px">
+          <summary style="cursor:pointer;font-size:13px;font-weight:500">${h(scenes[k].label || k)} <span class="tag">${h(k)}</span></summary>
+          <div class="field" style="margin-top:10px">
+            <label>系统提示词</label>
+            <textarea class="textarea" data-system="${k}" style="min-height:120px">${h(scenes[k].system || '')}</textarea>
+          </div>
+          <div class="field">
+            <label>输出 JSON 结构</label>
+            <textarea class="textarea" data-schema="${k}" style="min-height:90px;font-family:Consolas,monospace;font-size:12px">${h(scenes[k].schema || '')}</textarea>
+          </div>
+        </details>`
+        )
+        .join('')}`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="promptSave">保存提示词</button>`
+  });
+
+  $('#promptSave', root).onclick = async () => {
+    const next = JSON.parse(JSON.stringify(data));
+    keys.forEach((k) => {
+      const sys = $(`[data-system="${k}"]`, root).value;
+      const schema = $(`[data-schema="${k}"]`, root).value;
+      next.scenes[k].system = sys;
+      next.scenes[k].schema = schema;
+    });
+    try {
+      await api('/api/ai/prompts', 'PUT', next);
+      toast('提示词已保存', 'success');
+      close();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+}
+
+/* ------------------------------ 项目上下文 ------------------------------ */
+
+/**
+ * 组装项目上下文，供模型参考
+ * 只带关键信息，避免上下文过长导致费用上升
+ */
+function projectContext() {
+  const p = state.project;
+  if (!p) return '';
+  const nameOf = (id) => (p.characters.find((c) => c.id === id) || {}).name || '';
+  return {
+    works: {
+      name: p.name,
+      genre: p.genre,
+      coreCouple: p.coreCouple,
+      summary: p.summary,
+      worldview: (p.worldview || '').slice(0, 2000)
+    },
+    characters: p.characters.map((c) => ({
+      name: c.name,
+      role: c.role,
+      personality: c.personality,
+      background: c.background,
+      arc: c.arc,
+      notes: (c.notes || '').slice(0, 300)
+    })),
+    relations: p.relations.map((r) => ({
+      from: nameOf(r.from),
+      to: nameOf(r.to),
+      type: r.type,
+      description: r.description
+    })),
+    timeline: [...p.timeline]
+      .sort((a, b) => (a.chapter || 0) - (b.chapter || 0))
+      .map((n) => ({
+        chapter: n.chapter,
+        title: n.title,
+        summary: n.summary,
+        foreshadowing: n.foreshadowing
+      }))
+  };
+}
+
+/** 截断长文本 */
+function truncate(text, max) {
+  const str = String(text || '');
+  return str.length > max ? `${str.slice(0, max)}…` : str;
+}
+
+/* ------------------------------ 启动 ------------------------------ */
+
+init();

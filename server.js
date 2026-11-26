@@ -1,0 +1,485 @@
+/**
+ * novel-story-tool 后端主程序
+ * ------------------------------------------------------------
+ * 基础能力：项目管理、角色档案、人物关系、剧情时间线（本地 JSON 存储）
+ * AI 能力：兼容 OpenAI 协议的模型调用，按场景生成结构化内容并支持落库
+ *
+ * 启动：npm install && npm start
+ */
+
+const path = require('path');
+const express = require('express');
+const store = require('./lib/store');
+const ai = require('./lib/ai');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(express.json({ limit: '4mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+store.ensureDataDir();
+ai.ensureConfig();
+
+/* ======================================================================
+ * 通用响应封装
+ * ==================================================================== */
+function ok(res, data) {
+  res.json({ ok: true, data });
+}
+function fail(res, status, message) {
+  res.status(status).json({ ok: false, message });
+}
+
+/* ======================================================================
+ * 项目级接口
+ * ==================================================================== */
+
+// 项目列表
+app.get('/api/projects', (req, res) => ok(res, store.listProjects()));
+
+// 新建项目
+app.post('/api/projects', (req, res) => {
+  const { name, summary, genre, coreCouple } = req.body || {};
+  if (!name || !String(name).trim()) return fail(res, 400, '作品名不能为空');
+  const project = store.createEmptyProject({
+    name: String(name).trim(),
+    summary: summary || '',
+    genre: genre || '',
+    coreCouple: coreCouple || ''
+  });
+  store.writeProject(project);
+  ok(res, project);
+});
+
+// 项目详情
+app.get('/api/projects/:id', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  ok(res, project);
+});
+
+// 更新项目基础信息（名称、简介、题材、核心CP、世界观）
+app.put('/api/projects/:id', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const fields = ['name', 'summary', 'genre', 'coreCouple', 'worldview'];
+  fields.forEach((f) => {
+    if (typeof req.body[f] === 'string') project[f] = req.body[f];
+  });
+  store.writeProject(project);
+  ok(res, project);
+});
+
+// 删除项目
+app.delete('/api/projects/:id', (req, res) => {
+  if (!store.projectExists(req.params.id)) return fail(res, 404, '项目不存在');
+  store.deleteProject(req.params.id);
+  ok(res, { id: req.params.id });
+});
+
+/* ------------------------------ 角色 ------------------------------ */
+
+// 新增角色
+app.post('/api/projects/:id/characters', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const body = req.body || {};
+  if (!body.name || !String(body.name).trim()) return fail(res, 400, '角色名不能为空');
+  const character = {
+    id: store.genId('char'),
+    name: String(body.name).trim(),
+    role: body.role || '配角',
+    age: body.age || '',
+    gender: body.gender || '',
+    personality: body.personality || '',
+    background: body.background || '',
+    arc: body.arc || '',
+    appearance: body.appearance || '',
+    quotes: Array.isArray(body.quotes) ? body.quotes : [],
+    secrets: body.secrets || '',
+    notes: body.notes || ''
+  };
+  project.characters.push(character);
+  store.writeProject(project);
+  ok(res, character);
+});
+
+// 批量新增角色（AI 配角团、碎片整理使用）
+app.post('/api/projects/:id/characters/batch', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const list = Array.isArray(req.body.characters) ? req.body.characters : [];
+  const created = [];
+  list.forEach((c) => {
+    if (!c || !c.name) return;
+    const character = {
+      id: store.genId('char'),
+      name: String(c.name).trim(),
+      role: c.role || '配角',
+      age: c.age || '',
+      gender: c.gender || '',
+      personality: c.personality || '',
+      background: c.background || '',
+      arc: c.arc || '',
+      appearance: c.appearance || '',
+      quotes: Array.isArray(c.quotes) ? c.quotes : [],
+      secrets: c.secrets || '',
+      notes: c.notes || ''
+    };
+    project.characters.push(character);
+    created.push(character);
+  });
+  store.writeProject(project);
+  ok(res, created);
+});
+
+// 更新角色
+app.put('/api/projects/:id/characters/:cid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const character = project.characters.find((c) => c.id === req.params.cid);
+  if (!character) return fail(res, 404, '角色不存在');
+  const fields = ['name', 'role', 'age', 'gender', 'personality', 'background', 'arc', 'appearance', 'secrets', 'notes'];
+  fields.forEach((f) => {
+    if (typeof req.body[f] === 'string') character[f] = req.body[f];
+  });
+  if (Array.isArray(req.body.quotes)) character.quotes = req.body.quotes;
+  store.writeProject(project);
+  ok(res, character);
+});
+
+// 删除角色（同时清理相关关系）
+app.delete('/api/projects/:id/characters/:cid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  project.characters = project.characters.filter((c) => c.id !== req.params.cid);
+  project.relations = project.relations.filter((r) => r.from !== req.params.cid && r.to !== req.params.cid);
+  store.writeProject(project);
+  ok(res, { id: req.params.cid });
+});
+
+/* ------------------------------ 关系 ------------------------------ */
+
+// 新增关系
+app.post('/api/projects/:id/relations', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const { from, to, type, description, strength } = req.body || {};
+  if (!from || !to) return fail(res, 400, '关系两端角色不能为空');
+  const relation = {
+    id: store.genId('rel'),
+    from,
+    to,
+    type: type || '朋友',
+    description: description || '',
+    strength: Number.isFinite(Number(strength)) ? Number(strength) : 50
+  };
+  project.relations.push(relation);
+  store.writeProject(project);
+  ok(res, relation);
+});
+
+// 批量新增关系（碎片整理使用，from/to 传角色 ID）
+app.post('/api/projects/:id/relations/batch', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const list = Array.isArray(req.body.relations) ? req.body.relations : [];
+  const created = [];
+  list.forEach((r) => {
+    if (!r || !r.from || !r.to) return;
+    const relation = {
+      id: store.genId('rel'),
+      from: r.from,
+      to: r.to,
+      type: r.type || '朋友',
+      description: r.description || '',
+      strength: Number.isFinite(Number(r.strength)) ? Number(r.strength) : 50
+    };
+    project.relations.push(relation);
+    created.push(relation);
+  });
+  store.writeProject(project);
+  ok(res, created);
+});
+
+// 更新关系
+app.put('/api/projects/:id/relations/:rid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const relation = project.relations.find((r) => r.id === req.params.rid);
+  if (!relation) return fail(res, 404, '关系不存在');
+  ['from', 'to', 'type', 'description'].forEach((f) => {
+    if (typeof req.body[f] === 'string') relation[f] = req.body[f];
+  });
+  if (req.body.strength !== undefined && Number.isFinite(Number(req.body.strength))) {
+    relation.strength = Number(req.body.strength);
+  }
+  store.writeProject(project);
+  ok(res, relation);
+});
+
+// 删除关系
+app.delete('/api/projects/:id/relations/:rid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  project.relations = project.relations.filter((r) => r.id !== req.params.rid);
+  store.writeProject(project);
+  ok(res, { id: req.params.rid });
+});
+
+/* ------------------------------ 时间线 ------------------------------ */
+
+// 新增剧情节点
+app.post('/api/projects/:id/timeline', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const node = normalizeNode(req.body, project);
+  project.timeline.push(node);
+  store.writeProject(project);
+  ok(res, node);
+});
+
+// 批量新增剧情节点（感情线、续写、碎片整理使用）
+app.post('/api/projects/:id/timeline/batch', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const list = Array.isArray(req.body.nodes) ? req.body.nodes : [];
+  const created = [];
+  list.forEach((n) => {
+    const node = normalizeNode(n, project);
+    project.timeline.push(node);
+    created.push(node);
+  });
+  store.writeProject(project);
+  ok(res, created);
+});
+
+// 更新剧情节点
+app.put('/api/projects/:id/timeline/:nid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const node = project.timeline.find((n) => n.id === req.params.nid);
+  if (!node) return fail(res, 404, '节点不存在');
+  ['title', 'summary', 'detail', 'location', 'time', 'foreshadowing', 'status'].forEach((f) => {
+    if (typeof req.body[f] === 'string') node[f] = req.body[f];
+  });
+  if (req.body.chapter !== undefined && !Number.isNaN(Number(req.body.chapter))) {
+    node.chapter = Number(req.body.chapter);
+  }
+  if (Array.isArray(req.body.characters)) node.characters = req.body.characters;
+  store.writeProject(project);
+  ok(res, node);
+});
+
+// 删除剧情节点
+app.delete('/api/projects/:id/timeline/:nid', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  project.timeline = project.timeline.filter((n) => n.id !== req.params.nid);
+  store.writeProject(project);
+  ok(res, { id: req.params.nid });
+});
+
+/** 统一整理节点字段；章节号缺省时追加到末尾 */
+function normalizeNode(raw, project) {
+  const body = raw || {};
+  const maxChapter = (project.timeline || []).reduce((m, n) => Math.max(m, Number(n.chapter) || 0), 0);
+  return {
+    id: store.genId('node'),
+    title: body.title || '未命名节点',
+    chapter: Number.isFinite(Number(body.chapter)) ? Number(body.chapter) : maxChapter + 1,
+    summary: body.summary || '',
+    detail: body.detail || '',
+    characters: Array.isArray(body.characters) ? body.characters : [],
+    location: body.location || '',
+    time: body.time || '',
+    foreshadowing: body.foreshadowing || '',
+    status: body.status || 'planned'
+  };
+}
+
+/* ======================================================================
+ * AI 配置接口
+ * ==================================================================== */
+
+// 获取配置（脱敏）
+app.get('/api/ai/config', (req, res) => ok(res, ai.publicConfig()));
+
+// 更新配置
+app.put('/api/ai/config', (req, res) => {
+  try {
+    ai.saveConfig(req.body || {});
+    ok(res, ai.publicConfig());
+  } catch (err) {
+    fail(res, 400, err.message);
+  }
+});
+
+// 连接测试：发一条极短的消息验证配置
+app.post('/api/ai/test', async (req, res) => {
+  const started = Date.now();
+  try {
+    const result = await ai.callAI(
+      '你是连通性测试助手，请只回复「连接成功」四个字。',
+      '请回复「连接成功」',
+      { maxTokens: 20, temperature: 0 }
+    );
+    ok(res, {
+      latency: Date.now() - started,
+      model: result.model,
+      reply: (result.text || '').slice(0, 100)
+    });
+  } catch (err) {
+    fail(res, 400, err.message);
+  }
+});
+
+/* ======================================================================
+ * AI 生成接口
+ * ==================================================================== */
+
+/**
+ * 把场景输入组装成给模型看的用户消息
+ * input：用户直接填写的内容；context：程序自动带上的项目上下文
+ */
+function buildUserMessage(scene, input, context) {
+  const sections = [];
+  if (context) {
+    sections.push(`【作品上下文】\n${typeof context === 'string' ? context : JSON.stringify(context, null, 2)}`);
+  }
+  sections.push(`【本次需求】\n${typeof input === 'string' ? input : JSON.stringify(input, null, 2)}`);
+  return sections.join('\n\n');
+}
+
+/** 记录一次生成历史（失败不影响主流程） */
+function recordHistory(scene, model, raw, usage) {
+  try {
+    store.appendHistory({
+      scene,
+      model,
+      raw: String(raw || '').slice(0, 20000),
+      usage: usage || null
+    });
+  } catch (e) {
+    console.error('[ai] 写入生成历史失败:', e.message);
+  }
+}
+
+// 非流式生成
+app.post('/api/ai/generate', async (req, res) => {
+  const { scene, input, context, options } = req.body || {};
+  if (!scene) return fail(res, 400, '缺少场景参数 scene');
+
+  let systemPrompt;
+  try {
+    systemPrompt = ai.buildSystemPrompt(scene, options && options.extraRule);
+  } catch (err) {
+    return fail(res, 400, err.message);
+  }
+
+  const cfg = ai.readConfig();
+  if (!cfg.enabled) return fail(res, 400, 'AI 功能未启用，请先在「AI 设置」中开启');
+
+  const userMessage = buildUserMessage(scene, input, context);
+  const estimate = ai.estimateTokens(systemPrompt + userMessage);
+
+  try {
+    const result = await ai.callAI(systemPrompt, userMessage, options || {});
+    let parsed = null;
+    let parseError = '';
+    try {
+      parsed = ai.parseAIJson(result.text);
+    } catch (err) {
+      parseError = err.message;
+    }
+    recordHistory(scene, result.model, result.text, result.usage);
+    ok(res, {
+      scene,
+      raw: result.text,
+      parsed,
+      parseError,
+      usage: result.usage,
+      inputTokensEstimate: estimate
+    });
+  } catch (err) {
+    fail(res, 502, err.message);
+  }
+});
+
+// 流式生成（SSE）
+app.post('/api/ai/generate/stream', async (req, res) => {
+  const { scene, input, context, options } = req.body || {};
+  if (!scene) return fail(res, 400, '缺少场景参数 scene');
+
+  let systemPrompt;
+  try {
+    systemPrompt = ai.buildSystemPrompt(scene, options && options.extraRule);
+  } catch (err) {
+    return fail(res, 400, err.message);
+  }
+
+  const cfg = ai.readConfig();
+  if (!cfg.enabled) return fail(res, 400, 'AI 功能未启用，请先在「AI 设置」中开启');
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders && res.flushHeaders();
+
+  const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  const userMessage = buildUserMessage(scene, input, context);
+
+  try {
+    const result = await ai.callAIStream(systemPrompt, userMessage, (delta) => {
+      send({ type: 'delta', text: delta });
+    }, options || {});
+
+    let parsed = null;
+    let parseError = '';
+    try {
+      parsed = ai.parseAIJson(result.text);
+    } catch (err) {
+      parseError = err.message;
+    }
+    recordHistory(scene, cfg.model_name, result.text, result.usage);
+    send({ type: 'done', raw: result.text, parsed, parseError });
+  } catch (err) {
+    send({ type: 'error', message: err.message });
+  } finally {
+    res.write('data: [DONE]\n\n');
+    res.end();
+  }
+});
+
+/* ======================================================================
+ * AI 历史与提示词管理
+ * ==================================================================== */
+
+app.get('/api/ai/history', (req, res) => ok(res, store.readHistory().items));
+
+app.get('/api/ai/prompts', (req, res) => ok(res, ai.loadPrompts()));
+
+app.put('/api/ai/prompts', (req, res) => {
+  try {
+    ok(res, ai.savePrompts(req.body));
+  } catch (err) {
+    fail(res, 400, err.message);
+  }
+});
+
+/* ======================================================================
+ * 启动
+ * ==================================================================== */
+
+app.use((req, res) => {
+  if (req.path.startsWith('/api/')) return fail(res, 404, '接口不存在');
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+app.listen(PORT, () => {
+  console.log(`\n  小说创作工具已启动：http://localhost:${PORT}\n`);
+  const cfg = ai.publicConfig();
+  console.log(`  AI 状态：${cfg.ready ? `已就绪（${cfg.model_name}）` : '未启用 / 未配置'}`);
+  console.log(`  配置文件：${ai.CONFIG_FILE}\n`);
+});

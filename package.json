@@ -1,0 +1,18 @@
+{
+  "name": "novel-story-tool",
+  "version": "1.0.0",
+  "private": true,
+  "description": "本地小说创作辅助工具：项目管理、角色档案、关系图谱、剧情时间线，以及场景化 AI 创作能力",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "axios": "^1.7.7",
+    "express": "^4.21.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

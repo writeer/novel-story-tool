@@ -1,0 +1,13 @@
+# 依赖
+node_modules/
+
+# 本地密钥配置：绝对不要提交到仓库
+config/ai-config.json
+
+# 本地作品数据：属于用户私有内容，不纳入版本管理
+data/
+
+# 生成历史缓存
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>小说创作工作台</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- 顶部导航 -->
+  <header class="topbar">
+    <div class="brand"><span class="brand-dot"></span>小说创作工作台</div>
+    <div class="topbar-project" id="topbarProject"></div>
+    <div class="topbar-spacer"></div>
+    <nav class="nav-tabs" id="navTabs">
+      <button class="nav-tab active" data-view="overview">概览</button>
+      <button class="nav-tab" data-view="characters">角色</button>
+      <button class="nav-tab" data-view="relations">关系图</button>
+      <button class="nav-tab" data-view="timeline">时间线</button>
+    </nav>
+    <button class="btn" id="btnBackProjects">项目列表</button>
+    <button class="btn" id="btnAiSettings">AI 设置</button>
+  </header>
+
+  <main class="main">
+    <!-- 项目列表视图 -->
+    <section id="viewProjects">
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">我的作品</h1>
+          <p class="page-sub">全部数据保存在本机 data 目录，不上传云端</p>
+        </div>
+        <div class="page-actions">
+          <button class="btn btn-primary" id="btnNewProject">新建作品</button>
+        </div>
+      </div>
+      <div id="projectGrid" class="project-grid"></div>
+    </section>
+
+    <!-- 项目详情视图 -->
+    <section id="viewProject" class="hidden">
+      <div id="tabOverview" class="tab-panel"></div>
+      <div id="tabCharacters" class="tab-panel hidden"></div>
+      <div id="tabRelations" class="tab-panel hidden"></div>
+      <div id="tabTimeline" class="tab-panel hidden"></div>
+    </section>
+  </main>
+
+  <!-- 全局 AI 工具箱 -->
+  <div class="fab" id="aiFab">
+    <div class="fab-menu hidden" id="fabMenu">
+      <button data-action="outline">生成整体大纲</button>
+      <button data-action="worldview">世界观扩写</button>
+      <button data-action="fragment">一键整理碎片</button>
+      <button data-action="consistency">人设一致性校验</button>
+      <button data-action="review">项目整体优化建议</button>
+      <button data-action="history">生成历史</button>
+      <button data-action="prompts">提示词模板</button>
+      <div class="tip" id="fabTip">AI 已就绪</div>
+    </div>
+    <button class="fab-btn" id="fabBtn" title="AI 工具箱">AI</button>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+  <div id="modalRoot"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
