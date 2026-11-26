@@ -269,6 +269,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 写作侧栏点击「本章大纲」节点报错，节点无法编辑 | 多本大纲改造删除了 `timeline` 字段，但该处仍用 `state.project.timeline.find(...)` | 跨模块引用大纲节点必须用 `locateOutlineNode()`；迁移旧结构后要全局搜索废弃字段名 |
 | 2026-11-26 | 识图请求返回 400「invalid image / could not be decoded」 | 测试用的 1×1 像素 PNG 尺寸过小，模型侧解码拒绝 | 验证视觉能力要用真实尺寸图片（几百像素以上），1×1 占位图不能作为失败依据 |
 | 2026-11-26 | AI 助手切换标签后控制台报 `Cannot set properties of null` | 流式请求结束时用户已切到另一个标签，`renderXxxTab` 重建了抽屉 DOM，旧节点引用失效 | 所有异步 `finally` 里对 DOM 的写操作都要先取元素再判空，不能缓存跨渲染的节点引用 |
+| 2026-11-26 | 页面提示英文 `Failed to fetch`，用户不知道发生了什么 | 后台 node 进程已退出，浏览器 `fetch` 抛的是网络层 TypeError，未经过 `api()` 的 JSON 错误处理 | `fetch` 调用必须包 try/catch 并经 `friendlyFetchError()` 翻译为中文提示；本地服务需在用户自己的终端 `npm start` 常驻 |
 
 ### 7.4 变更日志
 
@@ -304,6 +305,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 1.6.0 | 新增简易势力地图：多地图、底图上传、势力配色、区域框选、据点标注，坐标按百分比存储 | `lib/store.js`、`server.js`、`public/views.js`、`public/views.css`、`public/index.html` |
 | 2026-11-26 | 1.6.0 | AI 支持图像输入：`options.images` 走多模态消息；新增 `map_analyze` 场景识图分析势力并可一键落库 | `lib/ai.js`、`server.js`、`config/prompts.json`、`public/views.js` |
 | 2026-11-26 | 1.6.0 | 新增 AI 助手抽屉：剧情问答（纯文本流式）与剧情修改（结果可写回章节正文） | `public/assistant.js`、`public/index.html`、`public/views.css`、`public/app.js` |
+| 2026-11-26 | 1.6.1 | 网络异常中文化：`fetch` 失败统一经 `friendlyFetchError()` 提示后端未启动，不再直接显示英文 `Failed to fetch` | `public/app.js` |
 
 ---
 

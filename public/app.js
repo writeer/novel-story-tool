@@ -51,13 +51,30 @@ function toast(message, type = '') {
   }, 2600);
 }
 
+/**
+ * 把浏览器层的网络异常翻译成中文可操作提示。
+ * fetch 在服务未启动时会抛 "Failed to fetch"，直接展示给用户没有任何指导意义。
+ */
+function friendlyFetchError(err) {
+  const msg = String((err && err.message) || err || '');
+  if (/Failed to fetch|NetworkError|Load failed|fetch failed|ERR_CONNECTION/i.test(msg)) {
+    return new Error('无法连接到本地服务，请确认后端已启动（在项目目录运行 npm start 或 node server.js）');
+  }
+  return err instanceof Error ? err : new Error(msg || '请求失败');
+}
+
 /** 统一请求封装 */
 async function api(path, method = 'GET', body) {
-  const res = await fetch(path, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined
+    });
+  } catch (e) {
+    throw friendlyFetchError(e);
+  }
   let json;
   try {
     json = await res.json();
@@ -1805,11 +1822,16 @@ function openAIPanel(opts) {
 
 /** 流式生成：读取 SSE */
 async function streamGenerate(scene, input, context, onDelta, options) {
-  const res = await fetch('/api/ai/generate/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scene, input, context, options })
-  });
+  let res;
+  try {
+    res = await fetch('/api/ai/generate/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scene, input, context, options })
+    });
+  } catch (e) {
+    throw friendlyFetchError(e);
+  }
   if (!res.ok) {
     let msg = '请求失败';
     try {
