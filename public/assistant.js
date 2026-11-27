@@ -509,13 +509,56 @@ async function applyAssistantRevision(msgId) {
 
 /* ------------------------------ 抽屉控制 ------------------------------ */
 
+/**
+ * 没有打开作品时点击 AI 助手：列出作品让用户直接进入，
+ * 只弹一条 toast 很容易被忽略，看起来就像「按钮没反应」。
+ */
+function openAssistantProjectPicker() {
+  const list = state.projects || [];
+  const { root, close } = openModal({
+    title: 'AI 对话',
+    body: list.length
+      ? `<p class="hint" style="margin-top:0">AI 对话会读取当前作品的人物、大纲与设定，请先选择要对话的作品。</p>
+         <div class="assistant-project-list">
+           ${list
+             .map(
+               (p) => `<button class="btn assistant-project-item" data-open-project="${p.id}">
+                 <span>${h(p.name)}</span><em>${h(p.genre || '未设置题材')}</em>
+               </button>`
+             )
+             .join('')}
+         </div>`
+      : `<p class="hint" style="margin-top:0">还没有作品。先新建一部作品，再使用 AI 对话。</p>`,
+    footer: list.length
+      ? `<button class="btn" data-close>取消</button>`
+      : `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="apNew">新建作品</button>`
+  });
+
+  $$('[data-open-project]', root).forEach((b) => {
+    b.onclick = async () => {
+      close();
+      await openProject(b.dataset.openProject);
+      Assistant.open();
+    };
+  });
+  if ($('#apNew', root)) {
+    $('#apNew', root).onclick = () => {
+      close();
+      if (typeof openProjectForm === 'function') openProjectForm();
+    };
+  }
+}
+
 const Assistant = {
   toggle() {
     if (assistantState.open) this.close();
     else this.open();
   },
   open() {
-    if (!state.project) return toast('先打开一部作品，再使用 AI 助手', 'error');
+    if (!state.project) {
+      openAssistantProjectPicker();
+      return;
+    }
     // 换作品时清空所有线程，避免上下文串到另一本书
     if (assistantState.projectId !== state.project.id) {
       assistantState.projectId = state.project.id;

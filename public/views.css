@@ -973,6 +973,18 @@
 .qa-msg .ai-block .bubble { max-width: 100%; }
 .msg-actions { display: flex; gap: 6px; }
 
+/* 未打开作品时点击 AI 助手：先选作品 */
+.assistant-project-list { display: flex; flex-direction: column; gap: 8px; }
+.assistant-project-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+.assistant-project-item em { font-style: normal; font-size: 12px; color: var(--text-3); }
+
 .qa-suggest { display: flex; flex-wrap: wrap; gap: 6px; flex: none; }
 .qa-input { display: flex; flex-direction: column; gap: 6px; flex: none; }
 .qa-input .textarea { min-height: 64px; }

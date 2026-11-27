@@ -182,11 +182,16 @@ function toggleTheme() {
   applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
 }
 
-async function loadAiConfig() {
+async function loadAiConfig(retry = 2) {
   try {
     state.aiConfig = await api('/api/ai/config');
   } catch (e) {
     state.aiConfig = { ready: false, enabled: false, hasApiKey: false };
+    // 桌面快捷方式可能在后端还没监听端口时就打开了浏览器，
+    // 这里短暂重试，避免 AI 入口因为一次失败的请求被永久隐藏
+    if (retry > 0) {
+      setTimeout(() => loadAiConfig(retry - 1), 1500);
+    }
   }
   updateAiVisibility();
 }
@@ -202,8 +207,18 @@ function updateAiVisibility() {
   if (!ready) $('#fabMenu').classList.add('hidden');
 }
 
-async function loadProjects() {
-  state.projects = await api('/api/projects');
+async function loadProjects(retry = 2) {
+  try {
+    state.projects = await api('/api/projects');
+  } catch (e) {
+    // 与 AI 配置同理：启动瞬间服务未就绪时先重试，仍失败再明确提示
+    if (retry > 0) {
+      setTimeout(() => loadProjects(retry - 1), 1500);
+      return;
+    }
+    toast('无法连接本地服务，请确认后端已启动', 'error');
+    return;
+  }
   renderProjectList();
 }
 
@@ -1600,6 +1615,7 @@ function aiPolishOutline(outline) {
 /* ------------------------------ 全局 AI 工具箱 ------------------------------ */
 
 function handleGlobalAiAction(action) {
+  if (action === 'assistant') return window.Assistant ? window.Assistant.toggle() : null;
   if (action === 'outline') return aiGenerateOutline();
   if (action === 'worldview') return aiGlobalWorldview();
   if (action === 'fragment') return aiFragmentSort();
