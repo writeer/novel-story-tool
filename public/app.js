@@ -801,23 +801,26 @@ function renderRelations() {
     });
 
   const svg = `
-    <svg viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg">
-      ${edges
-        .map(
-          (e) => `
+    <svg id="relSvg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet">
+      <g id="relCanvas">
+        ${edges
+          .map(
+            (e) => `
         <line class="edge-line ${state.selectedRelationId === e.r.id ? 'active' : ''}"
               data-rel="${e.r.id}" x1="${e.x1}" y1="${e.y1}" x2="${e.x2}" y2="${e.y2}" />
         <text class="edge-label" x="${e.mx}" y="${e.my - 5}">${h(e.r.type || '')}</text>`
-        )
-        .join('')}
-      ${chars
-        .map(
-          (c) => `
+          )
+          .join('')}
+        ${chars
+          .map(
+            (c) => `
         <circle class="node-circle" data-char="${c.id}" cx="${pos[c.id].x}" cy="${pos[c.id].y}" r="24" />
         <text class="node-label" x="${pos[c.id].x}" y="${pos[c.id].y + 4}">${h(truncate(c.name, 4))}</text>`
-        )
-        .join('')}
-    </svg>`;
+          )
+          .join('')}
+      </g>
+    </svg>
+    <div class="mindmap-hint">滚轮缩放 · 拖拽平移 · 点击角色看详情 · 点击连线编辑关系</div>`;
 
   const rel = p.relations.find((r) => r.id === state.selectedRelationId);
   const nameOf = (id) => (chars.find((c) => c.id === id) || {}).name || '未知';
@@ -835,13 +838,13 @@ function renderRelations() {
           <button class="btn btn-sm btn-ai" id="relTriangle">AI 多角恋拉扯</button>
         </div>
       </div>`
-    : `<p class="hint" style="margin-top:10px">点击图中的连线查看关系详情</p>`;
+    : `<p class="hint" style="margin-top:10px">点击连线可直接编辑关系；在左侧列表选中后，可查看详情并调用 AI 设计感情线</p>`;
 
   $('#tabRelations').innerHTML = `
     <div class="page-head">
       <div>
         <h1 class="page-title">人物关系</h1>
-        <p class="page-sub">点击连线选中关系，可让 AI 设计感情线、合理化建议或多角拉扯</p>
+        <p class="page-sub">滚轮缩放、拖拽平移；点击连线直接编辑，点击角色查看详情</p>
       </div>
       <div class="page-actions">
         <button class="btn btn-primary" id="relAdd">新增关系</button>
@@ -865,6 +868,7 @@ function renderRelations() {
                   <div class="pair">${h(nameOf(r.from))} → ${h(nameOf(r.to))}</div>
                   <div class="type">${h(r.type || '')}</div>
                 </div>
+                <button class="btn btn-sm btn-ghost rel-del" data-rel-edit="${r.id}">编辑</button>
                 <button class="btn btn-sm btn-ghost rel-del" data-rel-del="${r.id}">删除</button>
               </div>`
                   )
@@ -884,8 +888,9 @@ function renderRelations() {
   });
   $$('.edge-line', $('#tabRelations')).forEach((el) => {
     el.onclick = () => {
-      state.selectedRelationId = el.dataset.rel;
-      renderRelations();
+      const target = state.project.relations.find((r) => r.id === el.dataset.rel);
+      // 点击连线直接打开编辑表单，和导图里「点节点即编辑」保持一致
+      if (target) openRelationForm(target);
     };
   });
   $$('.node-circle', $('#tabRelations')).forEach((el) => {
@@ -893,6 +898,13 @@ function renderRelations() {
       const c = state.project.characters.find((x) => x.id === el.dataset.char);
       // 点击节点先看完整角色详情，详情弹窗内可继续编辑
       openCharacterDetail(c);
+    };
+  });
+  $$('[data-rel-edit]', $('#tabRelations')).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const relItem = state.project.relations.find((r) => r.id === b.dataset.relEdit);
+      if (relItem) openRelationForm(relItem);
     };
   });
   $$('[data-rel-del]', $('#tabRelations')).forEach((b) => {
@@ -919,6 +931,79 @@ function renderRelations() {
     $('#relAdvice').onclick = () => aiRelationAdvice(rel);
     $('#relTriangle').onclick = () => aiLoveTriangle(rel);
   }
+
+  bindRelationGraph();
+}
+
+let relationGraphDrag = null;
+
+/** 关系图缩放与平移：与大纲导图同一套操作习惯，方便在大图上编辑 */
+function bindRelationGraph() {
+  const svg = $('#relSvg');
+  const canvas = $('#relCanvas');
+  if (!svg || !canvas) return;
+  const W = 800;
+  const H = 460;
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  const apply = () => canvas.setAttribute('transform', `translate(${tx},${ty}) scale(${scale})`);
+
+  // preserveAspectRatio=meet 会留白，换算鼠标坐标时要把偏移与缩放一起算进去
+  const toViewBox = (clientX, clientY) => {
+    const rect = svg.getBoundingClientRect();
+    const k = Math.min(rect.width / W, rect.height / H) || 1;
+    return {
+      x: (clientX - rect.left - (rect.width - W * k) / 2) / k,
+      y: (clientY - rect.top - (rect.height - H * k) / 2) / k,
+      k
+    };
+  };
+
+  svg.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const p = toViewBox(e.clientX, e.clientY);
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const next = Math.min(2.5, Math.max(0.4, scale * factor));
+      tx = p.x - (p.x - tx) * (next / scale);
+      ty = p.y - (p.y - ty) * (next / scale);
+      scale = next;
+      apply();
+    },
+    { passive: false }
+  );
+
+  svg.style.cursor = 'grab';
+  svg.addEventListener('mousedown', (e) => {
+    // 节点与连线保留点击编辑，只有空白处才进入拖拽平移
+    if (e.target.closest('.node-circle, .edge-line, .node-label, .edge-label')) return;
+    dragging = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    svg.style.cursor = 'grabbing';
+  });
+
+  if (relationGraphDrag) window.removeEventListener('mousemove', relationGraphDrag);
+  relationGraphDrag = (e) => {
+    if (!dragging) return;
+    const p = toViewBox(lastX, lastY);
+    tx += (e.clientX - lastX) / p.k;
+    ty += (e.clientY - lastY) / p.k;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    apply();
+  };
+  window.addEventListener('mousemove', relationGraphDrag);
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    svg.style.cursor = 'grab';
+  });
 }
 
 function openRelationForm(relation) {
@@ -926,20 +1011,27 @@ function openRelationForm(relation) {
   if (p.characters.length < 2) return toast('至少需要两个角色才能建立关系', 'error');
   const editing = Boolean(relation);
   const r = relation || {};
-  const options = p.characters
-    .map((c) => `<option value="${c.id}" ${r.from === c.id ? 'selected' : ''}>${h(c.name)}</option>`)
-    .join('');
-  const optionsTo = p.characters
-    .map((c) => `<option value="${c.id}" ${r.to === c.id ? 'selected' : ''}>${h(c.name)}</option>`)
-    .join('');
+  const nameOf = (id) => (p.characters.find((c) => c.id === id) || {}).name || '';
+  // 角色多时下拉框很难找，改为手动输入姓名，并给出已有角色作为参照（不是选项）
+  const names = p.characters.map((c) => c.name).filter(Boolean);
+  const nameHint = names.length
+    ? `已有角色：${names.slice(0, 14).map((n) => h(n)).join(' / ')}${
+        names.length > 14 ? ` 等 ${names.length} 位` : ''
+      }`
+    : '';
 
   const { root, close } = openModal({
     title: editing ? '编辑关系' : '新增关系',
     body: `
       <div class="form-row">
-        <div class="field"><label>从</label><select class="select" id="rFrom">${options}</select></div>
-        <div class="field"><label>到</label><select class="select" id="rTo">${optionsTo}</select></div>
+        <div class="field"><label>从（角色姓名）</label><input class="input" id="rFrom" value="${h(
+          nameOf(r.from)
+        )}" placeholder="输入已有的角色姓名" autocomplete="off" /></div>
+        <div class="field"><label>到（角色姓名）</label><input class="input" id="rTo" value="${h(
+          nameOf(r.to)
+        )}" placeholder="输入已有的角色姓名" autocomplete="off" /></div>
       </div>
+      <p class="hint" style="margin:-4px 0 12px">${nameHint}</p>
       <div class="field"><label>关系类型</label>
         <input class="input" id="rType" value="${h(r.type || '')}" placeholder="恋人 / 师徒 / 宿敌 / 兄妹…" />
       </div>
@@ -948,13 +1040,22 @@ function openRelationForm(relation) {
   });
 
   $('#rSave', root).onclick = async () => {
+    const fromName = $('#rFrom', root).value.trim();
+    const toName = $('#rTo', root).value.trim();
+    if (!fromName || !toName) return toast('请填写关系两端的角色姓名', 'error');
+    // 只接受已存在的角色，姓名写错直接失败，避免生成指向空角色的关系
+    const fromChar = p.characters.find((c) => c.name === fromName);
+    if (!fromChar) return toast(`没有找到角色「${fromName}」，请先在「角色」页创建或检查姓名`, 'error');
+    const toChar = p.characters.find((c) => c.name === toName);
+    if (!toChar) return toast(`没有找到角色「${toName}」，请先在「角色」页创建或检查姓名`, 'error');
+    if (fromChar.id === toChar.id) return toast('关系两端不能是同一个角色', 'error');
+
     const body = {
-      from: $('#rFrom', root).value,
-      to: $('#rTo', root).value,
+      from: fromChar.id,
+      to: toChar.id,
       type: $('#rType', root).value.trim() || '朋友',
       description: $('#rDesc', root).value
     };
-    if (body.from === body.to) return toast('关系两端不能是同一个角色', 'error');
     try {
       if (editing) await api(`/api/projects/${p.id}/relations/${relation.id}`, 'PUT', body);
       else await api(`/api/projects/${p.id}/relations`, 'POST', body);
