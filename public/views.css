@@ -936,10 +936,20 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px 14px 14px;
-  overflow-y: auto;
+  /* 只有消息区滚动，建议快捷提示与输入框固定在底部，避免看建议时整窗上下移动 */
+  overflow: hidden;
 }
 
-.qa-messages { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 120px; }
+.qa-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
 .qa-empty { font-size: 12px; line-height: 1.9; color: var(--text-3); }
 .qa-msg { display: flex; }
 .qa-msg.user { justify-content: flex-end; }
