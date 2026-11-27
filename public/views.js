@@ -900,6 +900,9 @@ function renderLegacyMindmap() {
 const WORLD_CATEGORIES = ['地理', '势力', '历史', '规则', '物品', '其他'];
 let worldFilter = '全部';
 let worldKeyword = '';
+// 设定条目可能上千条，分页渲染
+const WORLD_PAGE_SIZE = 120;
+let worldShown = WORLD_PAGE_SIZE;
 
 function renderWorld() {
   const p = state.project;
@@ -936,12 +939,14 @@ function renderWorld() {
   $$('#worldFilter .chip').forEach((btn) => {
     btn.onclick = () => {
       worldFilter = btn.dataset.cat;
+      worldShown = WORLD_PAGE_SIZE;
       $$('#worldFilter .chip').forEach((b) => b.classList.toggle('active', b.dataset.cat === worldFilter));
       renderWorldGrid();
     };
   });
   $('#worldSearch').addEventListener('input', (e) => {
     worldKeyword = e.target.value.trim();
+    worldShown = WORLD_PAGE_SIZE;
     renderWorldGrid();
   });
 }
@@ -963,9 +968,12 @@ function renderWorldGrid() {
     return;
   }
 
-  grid.innerHTML = entries
-    .map(
-      (e) => `
+  // 设定条目可能上千条，分批渲染，避免一次性生成过多 DOM 卡住页面
+  const visible = entries.slice(0, worldShown);
+  grid.innerHTML =
+    visible
+      .map(
+        (e) => `
     <div class="world-card">
       <div class="world-card-head">
         <span class="world-cat">${h(e.category || '其他')}</span>
@@ -982,8 +990,20 @@ function renderWorldGrid() {
           : ''
       }
     </div>`
-    )
-    .join('');
+      )
+      .join('') +
+    (entries.length > visible.length
+      ? `<div class="world-more"><span class="hint">已显示 ${visible.length} / ${entries.length} 条</span>
+           <button class="btn btn-sm" data-world-more>显示更多（剩余 ${entries.length - visible.length} 条）</button></div>`
+      : '');
+
+  const moreBtn = $('[data-world-more]', grid);
+  if (moreBtn) {
+    moreBtn.onclick = () => {
+      worldShown += WORLD_PAGE_SIZE;
+      renderWorldGrid();
+    };
+  }
 
   $$('[data-world-edit]', grid).forEach((b) => {
     b.onclick = () => openWorldForm(state.project.world.find((w) => w.id === b.dataset.worldEdit));

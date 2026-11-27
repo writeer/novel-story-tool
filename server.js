@@ -554,6 +554,18 @@ app.post('/api/projects/:id/world', (req, res) => {
   ok(res, entry);
 });
 
+// 批量新增世界观条目：示例模板一次要导入几百条，单条写入会把项目文件反复重写
+app.post('/api/projects/:id/world/batch', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const list = Array.isArray((req.body || {}).entries) ? req.body.entries : [];
+  if (!list.length) return fail(res, 400, '条目列表为空');
+  const created = list.slice(0, 800).map((raw) => normalizeWorldEntry(raw));
+  project.world.push(...created);
+  store.writeProject(project);
+  ok(res, created);
+});
+
 app.put('/api/projects/:id/world/:wid', (req, res) => {
   const project = store.readProject(req.params.id);
   if (!project) return fail(res, 404, '项目不存在');

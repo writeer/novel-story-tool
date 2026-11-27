@@ -41,6 +41,8 @@ novel-story-tool/
 │   ├── theme.css           # 白天 / 黑夜主题变量覆盖
 │   ├── views.js            # 扩展视图：写作工作台、多本大纲（列表/导图）、世界观、角色详情
 │   ├── guide.js            # 使用教程页：快速上手、示例模板一键创建、AI 与数据说明
+│   ├── templates/
+│   │   └── xiuxian.js      # 「诸国之上」修仙设定模板数据（1400+ 条世界观），挂到 window.GUIDE_TEMPLATE_XIUXIAN
 │   ├── assistant.js        # AI 助手抽屉：剧情问答（流式）与剧情修改（可写回章节）
 │   └── app.js              # 前端通用框架：项目、角色、关系、AI 面板、大纲辅助函数
 ├── data/                   # 运行时作品数据（git 忽略）
@@ -149,6 +151,7 @@ novel-story-tool/
 | PUT/DELETE | `/api/projects/:id/volumes/:vid` | 重命名分卷 / 删除分卷（卷内章节回到未分卷） |
 | GET | `/api/projects/:id/world` | 世界观条目列表 |
 | POST | `/api/projects/:id/world` | 新增世界观条目 |
+| POST | `/api/projects/:id/world/batch` | 批量新增世界观条目（`entries` 最多 800 条，一次写盘） |
 | PUT/DELETE | `/api/projects/:id/world/:wid` | 更新/删除世界观条目 |
 | POST | `/api/projects/:id/maps` | 新建地图 |
 | PUT/DELETE | `/api/projects/:id/maps/:mid` | 更新地图（名称/势力/区域/据点/分析结论）/ 删除地图 |
@@ -220,6 +223,9 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - **改动要克制**：不新增未被要求的配置项、抽象层与「未来可能用到」的字段。
 - **前端按视图分文件**：`app.js` 负责通用框架与项目/角色/关系/AI 面板；`views.js` 负责写作工作台、多本大纲（列表 + 导图）、世界观、角色详情；`guide.js` 负责独立的使用教程页。新增视图在 `renderCurrentView` 的分发表里登记，并同步在 `index.html` 加容器。
 - **教程页是独立页面**：`#viewGuide` 不属于项目 tab，由 `guide.js` 的 `openGuide` / `closeGuide` 管理显隐；顶部「使用教程」按钮随时可进，退出时恢复进入前的项目或项目列表。新增示例模板时只需在 `GUIDE_TEMPLATES` 里补数据，创建流程会自动建角色、关系、分卷、章节与大纲节点。
+- **大体量模板单独存放**：设定条目上千条时不要在 `guide.js` 里写字面量，放到 `public/templates/<id>.js` 挂到 `window.GUIDE_TEMPLATE_<ID>`，再由 `guide.js` 推入 `GUIDE_TEMPLATES`；导入世界观必须走 `/world/batch` 分批（每批 300 条），禁止逐条 POST。
+- **长列表必须分页渲染**：世界观卡片一次只渲染 120 条（`WORLD_PAGE_SIZE`），超出部分用「显示更多」追加；筛选或搜索变化时重置已显示数量，避免上千条 DOM 卡住页面。
+- **导出文件要控体量**：`outline.md` 只做索引，世界观描述超过 120 字符截断；不要让几千条长描述撑大导出文件。
 - **大纲节点统一走大纲接口**：新增/更新/删除节点必须带 `outlineId`，禁止再写入已废弃的 `timeline` 字段；AI 落库统一使用 `addOutlineNodes()` 与 `updateOutlineNode()`。
 - **写作必须自动保存**：正文编辑采用 1 秒防抖自动保存，切换章节/视图/项目前调用 `WritingView.flush()`，不允许出现「切走即丢失」。
 - **写作按分卷组织**：章节必须通过 `volumeId` 归属分卷（可为空 = 未分卷）；新增章节一律走章节接口并带 `volumeId`，禁止在章节对象里写死卷名字符串。
@@ -272,6 +278,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | AI 助手切换标签后控制台报 `Cannot set properties of null` | 流式请求结束时用户已切到另一个标签，`renderXxxTab` 重建了抽屉 DOM，旧节点引用失效 | 所有异步 `finally` 里对 DOM 的写操作都要先取元素再判空，不能缓存跨渲染的节点引用 |
 | 2026-11-26 | 页面提示英文 `Failed to fetch`，用户不知道发生了什么 | 后台 node 进程已退出，浏览器 `fetch` 抛的是网络层 TypeError，未经过 `api()` 的 JSON 错误处理 | `fetch` 调用必须包 try/catch 并经 `friendlyFetchError()` 翻译为中文提示；本地服务需在用户自己的终端 `npm start` 常驻 |
 | 2026-11-26 | 生成整体大纲时报「AI 返回的内容不是合法 JSON」，原文停在半截 `"background":"陆景` | 输出达到 `max_tokens`（当时 2048）被截断，JSON 天然不完整 | 必须读取 `finish_reason === 'length'` 判断截断，而不是只看解析异常；长输出场景首轮放宽上限，截断再自动重试一次 |
+| 2026-11-27 | 从 docx 批量导入设定时，出现「元婴法宝」「地级法宝」这类只描述品阶的假条目 | 原文用独立一行做分级标题，按「短行 = 条目名」的规则会被误判为名称 | 解析分级标题必须先识别「等级/品质/分类标题」形态并跳过，再收条目；导入后统计空描述条目并清理碎片 |
 
 ### 7.4 变更日志
 
@@ -310,6 +317,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-26 | 1.6.1 | 网络异常中文化：`fetch` 失败统一经 `friendlyFetchError()` 提示后端未启动，不再直接显示英文 `Failed to fetch` | `public/app.js` |
 | 2026-11-26 | 1.6.2 | 修复长 JSON 输出被截断导致「不是合法 JSON」：默认上限提到 8192，长输出场景强制放宽，检测到 `finish_reason=length` 时自动加长重试一次并给出中文说明 | `lib/ai.js`、`server.js`、`public/app.js`、`config/ai-config.example.json` |
 | 2026-11-26 | 1.6.2 | 新增桌面启动方式：`启动小说工具.ps1` 检测端口 → 启动服务 → 打开浏览器，桌面快捷方式指向该脚本 | `启动小说工具.ps1` |
+| 2026-11-27 | 1.7.0 | 教程示例模板调整为 3 套：保留「雨停之前」「第二把钥匙」，移除「长夜剑歌」，新增「诸国之上」修仙设定模板（1431 条世界观、15 角色、6 关系、3 本大纲） | `public/guide.js`、`public/templates/xiuxian.js`、`public/index.html` |
+| 2026-11-27 | 1.7.0 | 新增世界观批量接口；教程一键创建改为分批导入上千条设定；世界观页改为分页渲染（120/页）；`outline.md` 描述截断到 120 字 | `server.js`、`public/guide.js`、`public/views.js`、`public/views.css`、`lib/store.js` |
 
 ---
 
@@ -346,6 +355,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] 写作侧栏「本章大纲」点击节点能打开节点编辑，不报错
 - [ ] 顶部「使用教程」能打开教程页，六个小节锚点可跳转，退出后回到原页面
 - [ ] 教程里的示例模板可预览，并能一键创建出带角色、关系、分卷、章节与大纲的作品
+- [ ] 「诸国之上」模板一键创建后世界观条目完整（1431 条），页面首屏只渲染 120 条且「显示更多」可继续加载
+- [ ] 上千条世界观的项目保存后，`outline.md` 体积仍在可接受范围（描述已截断）
 - [ ] 教程页在夜间模式下没有白底或低对比度残留
 - [ ] 地图可新建、上传底图、添加势力、单击加据点、拖拽框选区域，刷新后位置不变
 - [ ] 地图「AI 识图分析势力」能读到底图；模型不支持图像时自动退化为文字分析并提示

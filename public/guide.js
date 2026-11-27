@@ -137,97 +137,11 @@ const GUIDE_TEMPLATES = [
         ]
       }
     ]
-  },
-  {
-    id: 'xuanhuan',
-    name: '长夜剑歌',
-    genre: '玄幻',
-    lengthType: 'long',
-    summary: '被逐出山门的扫地少年，在长夜降临前重新握剑。',
-    coreCouple: '沈砚 × 云栖',
-    worldview: '九州将入长夜，剑气是唯一能照亮黑夜的东西；山门以剑冢封印上古之物。',
-    characters: [
-      { name: '沈砚', role: '主角', age: '17', gender: '男', personality: '倔强、记仇也记恩', background: '山门外门扫地杂役，被逐后带着半截断剑离开', arc: '从只想证明自己到愿意为他人执剑' },
-      { name: '云栖', role: '师尊', age: '未知', gender: '女', personality: '冷淡、护短', background: '剑冢守剑人，背负着不能下山的誓约', arc: '在守誓与救人之间做出选择' },
-      { name: '韩阙', role: '反派', age: '40', gender: '男', personality: '温和外表下的极端', background: '掌教首徒，主张以长夜换长生', arc: '从执念走向自我毁灭' }
-    ],
-    relations: [
-      { from: '沈砚', to: '云栖', type: '师徒', description: '一个不肯认命，一个不肯下山的师徒', strength: 75 },
-      { from: '沈砚', to: '韩阙', type: '宿敌', description: '断剑之仇与道念之争', strength: 90 }
-    ],
-    volumes: [
-      { title: '第一卷 山门', chapters: [1, 2] },
-      { title: '第二卷 试剑', chapters: [3, 4] },
-      { title: '第三卷 长夜', chapters: [5] }
-    ],
-    chapters: [
-      {
-        chapter: 1,
-        title: '扫地少年',
-        summary: '沈砚在山门扫地三年，第一次看见剑冢开门。',
-        content:
-          '沈砚扫到第三百级石阶的时候，听见山门深处传来一声闷响。\n\n那是剑冢开门的声音。三年里他听过两次，每一次之后，都有人再也没回来。\n\n他把扫帚靠在石栏上，握住了怀里那半截断剑。'
-      },
-      {
-        chapter: 2,
-        title: '被逐',
-        summary: '韩阙以偷学剑法为由将他逐出山门。',
-        content:
-          '「外门杂役，私窥剑谱，按律当逐。」韩阙的声音不高，却传遍了整个演武场。\n\n沈砚抬起头，看着他温和的眼睛，忽然明白了一件事——对方早就知道他怀里藏着什么。'
-      },
-      {
-        chapter: 3,
-        title: '剑冢',
-        summary: '云栖在剑冢深处等他，交给他一个选择。',
-        content:
-          '剑冢里没有风，只有剑。成千上万把剑插在黑暗里，像一片沉默的森林。\n\n云栖坐在最深处，膝上横着一把无鞘的剑：「你带着断剑走到这里，是想让它重新出鞘，还是想让我替你收尸？」'
-      },
-      {
-        chapter: 4,
-        title: '试剑',
-        summary: '沈砚第一次真正出剑，代价是断剑再折一寸。',
-        content:
-          '第一剑落下的时候，沈砚听见断剑在响，不是金铁声，更像是有人在低声唱。\n\n剑光只亮了半息，却把整座剑冢照得雪白。\n\n云栖站在光里，很久没有说话。'
-      },
-      {
-        chapter: 5,
-        title: '长夜将至',
-        summary: '长夜提前降临，山门与剑冢同时告急。',
-        content:
-          '天黑得不正常。沈砚抬头的时候，连最后一点星子都没了。\n\n远处山门的方向传来钟声，一共九下。\n\n九下之后，长夜就真的来了。'
-      }
-    ],
-    outlines: [
-      {
-        type: 'plot',
-        title: '剧情大纲',
-        nodes: [
-          { chapter: 1, title: '扫地少年', summary: '主角登场，剑冢开门埋下伏笔。' },
-          { chapter: 2, title: '被逐', summary: '韩阙借故驱逐主角，断剑成为关键道具。' },
-          { chapter: 3, title: '剑冢', summary: '云栖现身，给出出鞘或收尸的选择。' },
-          { chapter: 4, title: '试剑', summary: '第一次出剑，展示天赋也付出代价。' },
-          { chapter: 5, title: '长夜将至', summary: '长夜提前降临，主线危机正式启动。' }
-        ]
-      },
-      {
-        type: 'character',
-        title: '人物大纲',
-        nodes: [
-          { chapter: 1, title: '沈砚', summary: '倔强、记恩，执念是让断剑重新出鞘。' },
-          { chapter: 2, title: '云栖', summary: '守誓不下山，却在剑冢里破了例。' },
-          { chapter: 3, title: '韩阙', summary: '温和的极端主义者，以长夜换长生。' }
-        ]
-      },
-      {
-        type: 'detail',
-        title: '细纲',
-        nodes: [
-          { chapter: 1, title: '第一场出剑', summary: '剑光只亮半息，断剑再折一寸，为后文重铸埋线。' }
-        ]
-      }
-    ]
   }
 ];
+
+// 体量大的设定模板单独放在 public/templates/ 下，避免 guide.js 过长
+if (window.GUIDE_TEMPLATE_XIUXIAN) GUIDE_TEMPLATES.push(window.GUIDE_TEMPLATE_XIUXIAN);
 
 /* ------------------------------ 视图渲染 ------------------------------ */
 
@@ -235,10 +149,17 @@ function renderGuide() {
   const tplCards = GUIDE_TEMPLATES.map((t) => {
     const chapterCount = (t.chapters || []).length;
     const volumeCount = (t.volumes || []).length;
+    const worldCount = (t.world || []).length;
+    // 纯设定模板没有正文，改成展示设定条目数，避免出现「0 章 0 卷」
+    const meta = [
+      LENGTH_LABELS[t.lengthType] || '长篇',
+      t.genre,
+      chapterCount ? `${chapterCount} 章 · ${volumeCount} 卷` : `${worldCount} 条设定`
+    ].join(' · ');
     return `
       <div class="guide-tpl">
         <h3>${h(t.name)}</h3>
-        <div class="meta">${h(LENGTH_LABELS[t.lengthType] || '长篇')} · ${h(t.genre)} · ${chapterCount} 章 · ${volumeCount} 卷</div>
+        <div class="meta">${h(meta)}</div>
         <p>${h(t.summary)}</p>
         <ul>
           <li>角色：${h(t.characters.map((c) => c.name).join(' / '))}</li>
@@ -399,19 +320,28 @@ function closeGuide() {
 
 function showTemplatePreview(tpl) {
   if (!tpl) return;
-  const charRows = tpl.characters
-    .map((c) => `<li><b>${h(c.name)}</b> · ${h(c.role)}　${h(c.personality || '')}</li>`)
-    .join('');
+  const charNames = tpl.characters.map((c) => c.name);
+  const charRows =
+    charNames.slice(0, 12).map((n) => `<li>${h(n)}</li>`).join('') +
+    (charNames.length > 12 ? `<li class="hint">…等 ${charNames.length} 位</li>` : '');
   const outlineRows = tpl.outlines
-    .map(
-      (o) =>
-        `<li><b>${h(o.title)}</b>（${o.nodes.length} 个节点）<br/><span class="hint">${h(
-          o.nodes.map((n) => n.title).join(' → ')
-        )}</span></li>`
-    )
+    .map((o) => {
+      const titles = o.nodes.slice(0, 6).map((n) => n.title).join(' → ');
+      const more = o.nodes.length > 6 ? ` …等 ${o.nodes.length} 个节点` : '';
+      return `<li><b>${h(o.title)}</b>（${o.nodes.length} 个节点）<br/><span class="hint">${h(titles)}${h(more)}</span></li>`;
+    })
     .join('');
   const volumeRows = tpl.volumes
     .map((v) => `<li>${h(v.title)}：第 ${v.chapters.join('、')} 章</li>`)
+    .join('');
+  // 世界设定条目太多时不逐条列举，只给分类统计
+  const world = tpl.world || [];
+  const byCat = {};
+  world.forEach((w) => {
+    byCat[w.category || '其他'] = (byCat[w.category || '其他'] || 0) + 1;
+  });
+  const worldRows = Object.entries(byCat)
+    .map(([cat, count]) => `<li>${h(cat)}：${count} 条</li>`)
     .join('');
   const { root, close } = openModal({
     title: `模板预览 · ${tpl.name}`,
@@ -420,7 +350,7 @@ function showTemplatePreview(tpl) {
       <p style="margin-top:0;font-size:13px;color:var(--text-2)">${h(tpl.summary)}</p>
       <div class="guide-preview">
         <div>
-          <h4>角色</h4>
+          <h4>角色（${tpl.characters.length}）</h4>
           <ul>${charRows}</ul>
         </div>
         <div>
@@ -428,8 +358,8 @@ function showTemplatePreview(tpl) {
           <ul>${outlineRows}</ul>
         </div>
         <div>
-          <h4>分卷与章节</h4>
-          <ul>${volumeRows}</ul>
+          <h4>${world.length ? `世界观（${world.length} 条）` : '分卷与章节'}</h4>
+          <ul>${world.length ? worldRows : volumeRows || '<li class="hint">纯设定模板，暂无正文</li>'}</ul>
         </div>
       </div>`,
     footer: `<button class="btn" data-close>关闭</button><button class="btn btn-primary" id="tplCreate">创建示例作品</button>`
@@ -457,6 +387,15 @@ async function createFromTemplate(tpl, btn) {
     });
 
     await api(`/api/projects/${project.id}`, 'PUT', { worldview: tpl.worldview || '' });
+
+    // 世界观：大模板可能有上千条设定，分批走批量接口，避免逐条写入
+    const worldEntries = tpl.world || [];
+    if (worldEntries.length > 100) toast(`正在导入 ${worldEntries.length} 条设定，请稍候…`);
+    for (let i = 0; i < worldEntries.length; i += 300) {
+      await api(`/api/projects/${project.id}/world/batch`, 'POST', {
+        entries: worldEntries.slice(i, i + 300)
+      });
+    }
 
     // 角色：批量创建后按姓名映射 ID，关系接口只认角色 ID
     const chars = await api(`/api/projects/${project.id}/characters/batch`, 'POST', {
@@ -510,7 +449,12 @@ async function createFromTemplate(tpl, btn) {
     $('#navTabs').classList.remove('hidden');
     state.guideReturn = null;
     await loadProjects();
-    toast('示例作品已创建，按「大纲 → 写作」的顺序看看效果吧', 'success');
+    toast(
+      (tpl.chapters || []).length
+        ? '示例作品已创建，按「大纲 → 写作」的顺序看看效果吧'
+        : '设定已导入，可先去「世界观」和「大纲」查看',
+      'success'
+    );
     await openProject(project.id);
   } catch (e) {
     toast(`创建示例失败：${e.message}`, 'error');
