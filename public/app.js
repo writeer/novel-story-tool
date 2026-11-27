@@ -127,6 +127,8 @@ const state = {
   view: 'overview',
   selectedRelationId: null,
   charQuery: '',
+  // 角色页按势力筛选：空字符串表示全部
+  charFaction: '',
   // 从教程页返回时要恢复的项目 ID
   guideReturn: null,
   aiConfig: { ready: false, enabled: false, hasApiKey: false },
@@ -142,7 +144,6 @@ const VIEW_TITLES = {
   relations: '关系图',
   timeline: '时间线'
 };
-
 /* ------------------------------ 初始化 ------------------------------ */
 
 async function init() {
@@ -587,20 +588,25 @@ function renderCharacters() {
       </div>
     </div>
     <div class="char-toolbar">
-      <input class="input char-search" id="charSearch" placeholder="搜索姓名、定位、性格、背景、弧光…" value="${h(state.charQuery)}" />
+      <input class="input char-search" id="charSearch" placeholder="搜索姓名、势力、定位、性格、背景、弧光…" value="${h(state.charQuery)}" />
+      <select class="select char-faction-filter" id="charFaction"></select>
       <span class="char-search-count" id="charSearchCount"></span>
     </div>
-    <div class="char-grid" id="charGrid"></div>`;
+    <div class="char-groups" id="charGrid"></div>`;
 
   const grid = $('#charGrid');
+  renderCharFactionFilter();
 
   // 搜索时只重绘网格，输入框不重新生成，避免丢失焦点与光标位置
   const paint = () => {
-    const list = filterCharacters(state.charQuery);
-    grid.innerHTML = characterCardsHtml(list);
-    $('#charSearchCount').textContent = state.charQuery.trim()
-      ? `匹配 ${list.length} / ${p.characters.length} 个`
-      : `共 ${p.characters.length} 个角色`;
+    const list = filterCharacters(state.charQuery).filter(
+      (c) => !state.charFaction || c.factionId === state.charFaction || (!c.factionId && c.faction === charFactionName(state.charFaction))
+    );
+    grid.innerHTML = characterGroupsHtml(list);
+    $('#charSearchCount').textContent =
+      state.charQuery.trim() || state.charFaction
+        ? `筛选 ${list.length} / ${p.characters.length} 个 · ${characterGroupCount(list)} 个势力`
+        : `共 ${p.characters.length} 个角色 · ${characterGroupCount(list)} 个势力`;
     bindCharacterCardEvents(grid);
     updateAiVisibility();
   };
@@ -609,13 +615,59 @@ function renderCharacters() {
     state.charQuery = e.target.value;
     paint();
   };
+  $('#charFaction').onchange = (e) => {
+    state.charFaction = e.target.value;
+    paint();
+  };
   $('#charAdd').onclick = () => openCharacterForm();
   $('#charBatch').onclick = () => aiBatchCharacters();
   $('#charBioNav').onclick = () => openBioView();
   paint();
 }
 
-/** 角色搜索：姓名、定位、年龄、性别、性格、背景、弧光、外貌、口头禅、秘密、备注都参与匹配 */
+/** 势力筛选下拉：只列出真正有角色的势力，按层级路径排序 */
+function renderCharFactionFilter() {
+  const sel = $('#charFaction');
+  if (!sel) return;
+  const groups = characterFactionGroups(state.project.characters);
+  const options = groups
+    .filter((g) => g.id)
+    .map((g) => `<option value="${g.id}" ${state.charFaction === g.id ? 'selected' : ''}>${h(g.path || g.name)}（${g.list.length}）</option>`)
+    .join('');
+  sel.innerHTML = `<option value="">全部势力</option>${options}`;
+}
+
+function charFactionName(id) {
+  const hit = (state.project.world || []).find((w) => w.id === id);
+  return hit ? hit.name : '';
+}
+
+/** 角色按直属势力分组，组内保持原顺序 */
+function characterFactionGroups(list) {
+  const map = new Map();
+  list.forEach((c) => {
+    const key = c.factionId || `name:${c.faction || ''}`;
+    if (!map.has(key)) {
+      map.set(key, {
+        id: c.factionId || '',
+        name: c.faction || '未归属',
+        path: Array.isArray(c.factionPath) && c.factionPath.length ? c.factionPath.join(' > ') : c.faction || '未归属',
+        list: []
+      });
+    }
+    map.get(key).list.push(c);
+  });
+  return [...map.values()].sort((a, b) => {
+    if (!a.id !== !b.id) return a.id ? -1 : 1;
+    return String(a.path).localeCompare(String(b.path), 'zh');
+  });
+}
+
+function characterGroupCount(list) {
+  return characterFactionGroups(list).filter((g) => g.id).length;
+}
+
+/** 角色搜索：姓名、势力、定位、年龄、性别、性格、背景、弧光、外貌、口头禅、秘密、备注都参与匹配 */
 function filterCharacters(query) {
   const q = String(query || '').trim().toLowerCase();
   const all = state.project.characters;
@@ -623,7 +675,10 @@ function filterCharacters(query) {
   return all.filter((c) => {
     const hay = [
       c.name,
+      c.faction,
+      Array.isArray(c.factionPath) ? c.factionPath.join(' ') : '',
       c.role,
+      c.realm,
       c.age,
       c.gender,
       c.personality,
@@ -642,24 +697,48 @@ function filterCharacters(query) {
   });
 }
 
-function characterCardsHtml(list) {
+/** 角色卡片按势力分组渲染，组头显示完整势力路径 */
+function characterGroupsHtml(list) {
   if (!state.project.characters.length) {
     return `<div class="empty" style="grid-column:1/-1">还没有角色，先添加一个主角吧</div>`;
   }
   if (!list.length) {
-    return `<div class="empty" style="grid-column:1/-1">没有匹配的角色，换个关键词试试</div>`;
+    return `<div class="empty" style="grid-column:1/-1">没有匹配的角色，换个关键词或势力试试</div>`;
   }
-  return list
+  return characterFactionGroups(list)
     .map(
-      (c) => `
+      (g) => `
+      <section class="char-group">
+        <div class="char-group-head">
+          <div class="char-group-name">
+            <h3>${h(g.name)}</h3>
+            ${g.path && g.path !== g.name ? `<span class="char-group-path">${h(g.path)}</span>` : ''}
+          </div>
+          <em>${g.list.length} 人</em>
+        </div>
+        <div class="char-grid">${g.list.map(characterCardHtml).join('')}</div>
+      </section>`
+    )
+    .join('');
+}
+
+function characterCardHtml(c) {
+  const meta = [
+    c.role || '',
+    c.realm || '',
+    c.age ? `${c.age}岁` : '',
+    c.gender || ''
+  ].filter(Boolean).join(' · ');
+  return `
       <div class="char-card">
         <div class="char-head">
           <div class="avatar">${h((c.name || '?').slice(0, 1))}</div>
           <div>
             <div class="char-name">${h(c.name)}</div>
-            <div class="char-role">${h(c.role || '')}${c.age ? ' · ' + h(c.age) + '岁' : ''}${c.gender ? ' · ' + h(c.gender) : ''}</div>
+            <div class="char-role">${h(meta)}</div>
           </div>
         </div>
+        ${c.faction ? `<div class="char-line char-faction-line"><b>势力：</b>${h(c.factionPath && c.factionPath.length ? c.factionPath.join(' > ') : c.faction)}</div>` : ''}
         <div class="char-line"><b>性格：</b>${h(c.personality || '未填写')}</div>
         <div class="char-line"><b>背景：</b>${h(truncate(c.background, 60))}</div>
         <div class="char-line"><b>弧光：</b>${h(truncate(c.arc, 60))}</div>
@@ -671,9 +750,7 @@ function characterCardsHtml(list) {
           <button class="btn btn-sm" data-edit="${c.id}">编辑</button>
           <button class="btn btn-sm btn-ghost" data-del="${c.id}">删除</button>
         </div>
-      </div>`
-    )
-    .join('');
+      </div>`;
 }
 
 /** 卡片按钮事件：每次重绘网格后都要重新绑定 */
@@ -817,6 +894,7 @@ function renderCharacterBio() {
 function openCharacterForm(character) {
   const editing = Boolean(character);
   const c = character || {};
+  const factionId = c.factionId || ((state.project.world || []).find((w) => w.name === c.faction) || {}).id || '';
   const { root, close } = openModal({
     title: editing ? '编辑角色' : '新增角色',
     body: `
@@ -831,7 +909,9 @@ function openCharacterForm(character) {
       <div class="form-row">
         <div class="field"><label>年龄</label><input class="input" id="cAge" value="${h(c.age || '')}" /></div>
         <div class="field"><label>性别</label><input class="input" id="cGender" value="${h(c.gender || '')}" /></div>
+        <div class="field"><label>境界</label><input class="input" id="cRealm" value="${h(c.realm || '')}" placeholder="例如：元婴" /></div>
       </div>
+      <div class="field"><label>所属势力</label><select class="select" id="cFaction">${factionOptionsHtml(factionId)}</select></div>
       <div class="field"><label>性格</label><textarea class="textarea" id="cPersonality" style="min-height:60px">${h(c.personality || '')}</textarea></div>
       <div class="field"><label>成长背景</label><textarea class="textarea" id="cBackground" style="min-height:60px">${h(c.background || '')}</textarea></div>
       <div class="field"><label>人物弧光</label><textarea class="textarea" id="cArc" style="min-height:60px">${h(c.arc || '')}</textarea></div>
@@ -847,10 +927,22 @@ function openCharacterForm(character) {
       role: $('#cRole', root).value,
       age: $('#cAge', root).value.trim(),
       gender: $('#cGender', root).value.trim(),
+      realm: $('#cRealm', root).value.trim(),
       personality: $('#cPersonality', root).value,
       background: $('#cBackground', root).value,
       arc: $('#cArc', root).value,
-      notes: $('#cNotes', root).value
+      notes: $('#cNotes', root).value,
+      ...(() => {
+        const fid = $('#cFaction', root).value;
+        const entry = fid ? (state.project.world || []).find((w) => w.id === fid) : null;
+        const path = worldPathNames(fid);
+        return {
+          factionId: fid,
+          faction: entry ? entry.name : '',
+          factionPath: path,
+          tags: path
+        };
+      })()
     };
     try {
       if (editing) await api(`/api/projects/${state.project.id}/characters/${character.id}`, 'PUT', body);
@@ -862,6 +954,42 @@ function openCharacterForm(character) {
       toast(e.message, 'error');
     }
   };
+}
+
+/** 角色表单的势力下拉：按层级缩进，覆盖全部世界观条目 */
+function factionOptionsHtml(selectedId) {
+  const list = state.project.world || [];
+  return (
+    `<option value="">— 未归属 —</option>` +
+    list
+      .map(
+        (w) =>
+          `<option value="${w.id}" ${selectedId === w.id ? 'selected' : ''}>${'　'.repeat(
+            Math.max(0, (w.level || 1) - 1)
+          )}${h(w.name)}</option>`
+      )
+      .join('')
+  );
+}
+
+/** 从条目沿 parentId 上溯，得到「大陆 > 宗门 > 分阁」形式的名字链 */
+function worldPathNames(id) {
+  const list = state.project.world || [];
+  const byId = new Map(list.map((w) => [w.id, w]));
+  const out = [];
+  const seen = new Set();
+  let cur = byId.get(id);
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    out.unshift(cur.name);
+    let parent = cur.parentId ? byId.get(cur.parentId) : null;
+    if (!parent && cur.parent) {
+      // 旧数据只有名称时按层级找最近的同名上级
+      parent = list.find((w) => w.name === cur.parent && (w.level || 0) < (cur.level || 0)) || null;
+    }
+    cur = parent;
+  }
+  return out;
 }
 
 /** 角色人设扩写 */
@@ -922,62 +1050,159 @@ function aiBatchCharacters() {
 
 /* ------------------------------ 关系图 ------------------------------ */
 
+let relationTreeExpanded = new Set(['root', 'unassigned']);
+let relationTreeProjectId = '';
+
+/** 势力树 + 角色叶子：关系图与世界观层级共用同一套上级关系 */
+function relationTreeData() {
+  const p = state.project;
+  const list = p.world || [];
+  const byId = new Map(list.map((w) => [w.id, w]));
+  const parentIdOf = (w) => {
+    if (w.parentId && byId.has(w.parentId)) return w.parentId;
+    if (w.parent) {
+      const hit = list.find((x) => x.name === w.parent && (x.level || 0) < (w.level || 0));
+      if (hit && hit.id !== w.id) return hit.id;
+    }
+    return '';
+  };
+  const worldNodes = new Map();
+  list.forEach((w) =>
+    worldNodes.set(w.id, { id: 'w:' + w.id, name: w.name, type: 'faction', level: w.level || 1, children: [], parent: null })
+  );
+  const root = { id: 'root', name: p.name, type: 'root', children: [], parent: null };
+  list.forEach((w) => {
+    const node = worldNodes.get(w.id);
+    const pid = parentIdOf(w);
+    const parent = pid ? worldNodes.get(pid) : null;
+    if (parent && parent !== node) {
+      parent.children.push(node);
+      node.parent = parent;
+    } else {
+      root.children.push(node);
+      node.parent = root;
+    }
+  });
+
+  const unassigned = { id: 'unassigned', name: '未归属', type: 'group', level: 99, children: [], parent: root };
+  const nameMap = new Map();
+  list.forEach((w) => {
+    if (!nameMap.has(w.name)) nameMap.set(w.name, w);
+  });
+  (p.characters || []).forEach((c) => {
+    const target =
+      (c.factionId && worldNodes.get(c.factionId)) ||
+      (c.faction && nameMap.has(c.faction) ? worldNodes.get(nameMap.get(c.faction).id) : null);
+    const node = { id: 'c:' + c.id, cid: c.id, name: c.name, type: 'char', children: [], parent: target || unassigned };
+    (target || unassigned).children.push(node);
+  });
+  if (unassigned.children.length) root.children.push(unassigned);
+
+  // 每个分支下有多少角色，收起时用数字提示
+  const count = (node) => {
+    if (node._chars != null) return node._chars;
+    node._chars = (node.type === 'char' ? 1 : 0) + node.children.reduce((s, c) => s + count(c), 0);
+    return node._chars;
+  };
+  count(root);
+
+  // 默认展开到大陆层，角色需要逐级点开
+  if (relationTreeProjectId !== p.id) {
+    relationTreeProjectId = p.id;
+    relationTreeExpanded = new Set(['root', 'unassigned']);
+    root.children.forEach((n) => {
+      if (n.type === 'faction' && (n.level || 1) <= 1) relationTreeExpanded.add(n.id);
+    });
+  }
+  return root;
+}
+
 function renderRelations() {
   const p = state.project;
   const chars = p.characters;
-  const width = 800;
-  const height = 460;
-  const cx = width / 2;
-  const cy = height / 2;
-  const radius = Math.max(90, Math.min(170, 30 + chars.length * 22));
+  // 关系图改成思维导图式：作品 → 大陆 → 势力层级 → 角色叶子
+  const tree = relationTreeData();
+  const ROW = 34;
+  const BOX = 168;
+  let leafIndex = 0;
+  const visible = [];
+  const walk = (node, depth) => {
+    node.depth = depth;
+    node.x = 20 + depth * 210;
+    const open = node.id === 'root' || relationTreeExpanded.has(node.id);
+    node.visibleKids = open ? node.children : [];
+    if (!node.visibleKids.length) {
+      node.y = 20 + leafIndex * ROW;
+      leafIndex += 1;
+    } else {
+      node.visibleKids.forEach((k) => walk(k, depth + 1));
+      node.y = (node.visibleKids[0].y + node.visibleKids[node.visibleKids.length - 1].y) / 2;
+    }
+    visible.push(node);
+  };
+  walk(tree, 0);
 
-  const pos = {};
-  chars.forEach((c, i) => {
-    const angle = (Math.PI * 2 * i) / Math.max(1, chars.length) - Math.PI / 2;
-    pos[c.id] = {
-      x: chars.length === 1 ? cx : cx + radius * Math.cos(angle),
-      y: chars.length === 1 ? cy : cy + radius * Math.sin(angle)
-    };
+  const contentWidth = Math.max(900, ...visible.map((n) => n.x + BOX)) + 40;
+  const visibleChar = new Map();
+  visible.forEach((n) => {
+    if (n.type === 'char') visibleChar.set(n.cid, n);
   });
 
-  const edges = p.relations
-    .filter((r) => pos[r.from] && pos[r.to])
+  const links = [];
+  visible.forEach((n) => {
+    n.visibleKids.forEach((k) => {
+      const x1 = n.x + BOX;
+      const x2 = k.x;
+      const c = Math.max(40, (x2 - x1) / 2);
+      links.push(
+        `<path class="rt-link" d="M ${x1} ${n.y} C ${x1 + c} ${n.y}, ${x2 - c} ${k.y}, ${x2} ${k.y}" />`
+      );
+    });
+  });
+
+  // 角色之间的关系用虚线单独连，避免和层级枝干混在一起
+  const relationEdges = p.relations
+    .filter((r) => visibleChar.has(r.from) && visibleChar.has(r.to))
     .map((r) => {
-      const a = pos[r.from];
-      const b = pos[r.to];
-      // 缩短线段，避免压住节点圆
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const len = Math.hypot(dx, dy) || 1;
-      const pad = 26;
-      const x1 = a.x + (dx / len) * pad;
-      const y1 = a.y + (dy / len) * pad;
-      const x2 = b.x - (dx / len) * pad;
-      const y2 = b.y - (dy / len) * pad;
-      return { r, x1, y1, x2, y2, mx: (x1 + x2) / 2, my: (y1 + y2) / 2 };
+      const a = visibleChar.get(r.from);
+      const b = visibleChar.get(r.to);
+      const x1 = a.x + BOX;
+      const x2 = b.x;
+      const mx = (x1 + x2) / 2;
+      return `<path class="rt-rel ${state.selectedRelationId === r.id ? 'active' : ''}" data-rel="${r.id}"
+                d="M ${x1} ${a.y} C ${x1 + 70} ${a.y}, ${x2 - 70} ${b.y}, ${x2} ${b.y}" />
+        <text class="edge-label" x="${mx}" y="${(a.y + b.y) / 2 - 6}" text-anchor="middle">${h(r.type || '')}</text>`;
     });
 
+  const nodeHtml = visible
+    .map((n) => {
+      const isChar = n.type === 'char';
+      const count = n._chars || 0;
+      const open = n.id === 'root' || relationTreeExpanded.has(n.id);
+      const caret = n.children.length ? (open ? '▾' : '▸') : '';
+      const label = truncate(n.name, isChar ? 7 : 8);
+      const w = n.type === 'root' ? BOX - 20 : BOX;
+      return `<g class="rt-node ${n.type} ${isChar ? 'is-char' : ''}" transform="translate(${n.x},${n.y})"
+            ${isChar ? `data-rt-char="${n.cid}"` : ''} ${n.type !== 'root' && !isChar ? `data-rt-toggle="${n.id}"` : ''}>
+          <rect x="0" y="-15" width="${w}" height="30" rx="8" />
+          ${caret ? `<text class="rt-caret" x="9" y="4">${caret}</text>` : ''}
+          <text class="rt-label" x="${caret ? 24 : 12}" y="4">${h(label)}</text>
+          ${!isChar && count ? `<text class="rt-count" x="${w - 8}" y="4" text-anchor="end">${count}</text>` : ''}
+        </g>`;
+    })
+    .join('');
+
+  const fitScale = Math.min(1, 820 / contentWidth);
   const svg = `
-    <svg id="relSvg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet">
+    <svg id="relSvg" viewBox="0 0 900 520" preserveAspectRatio="xMidYMid meet"
+         data-scale="${fitScale.toFixed(3)}" data-tx="10" data-ty="10">
       <g id="relCanvas">
-        ${edges
-          .map(
-            (e) => `
-        <line class="edge-line ${state.selectedRelationId === e.r.id ? 'active' : ''}"
-              data-rel="${e.r.id}" x1="${e.x1}" y1="${e.y1}" x2="${e.x2}" y2="${e.y2}" />
-        <text class="edge-label" x="${e.mx}" y="${e.my - 5}">${h(e.r.type || '')}</text>`
-          )
-          .join('')}
-        ${chars
-          .map(
-            (c) => `
-        <circle class="node-circle" data-char="${c.id}" cx="${pos[c.id].x}" cy="${pos[c.id].y}" r="24" />
-        <text class="node-label" x="${pos[c.id].x}" y="${pos[c.id].y + 4}">${h(truncate(c.name, 4))}</text>`
-          )
-          .join('')}
+        ${links.join('')}
+        ${nodeHtml}
+        ${relationEdges.join('')}
       </g>
     </svg>
-    <div class="mindmap-hint">滚轮缩放 · 拖拽平移 · 点击角色看详情 · 点击连线编辑关系</div>`;
+    <div class="mindmap-hint">滚轮缩放 · 拖拽平移 · 点击势力展开/收起 · 点击角色看详情 · 点击虚线编辑关系</div>`;
 
   const rel = p.relations.find((r) => r.id === state.selectedRelationId);
   const nameOf = (id) => (chars.find((c) => c.id === id) || {}).name || '未知';
@@ -1001,9 +1226,11 @@ function renderRelations() {
     <div class="page-head">
       <div>
         <h1 class="page-title">人物关系</h1>
-        <p class="page-sub">滚轮缩放、拖拽平移；点击连线直接编辑，点击角色查看详情</p>
+        <p class="page-sub">按势力层级展开：点击势力看下级与角色，滚轮缩放、拖拽平移，点击角色看详情</p>
       </div>
       <div class="page-actions">
+        <button class="btn btn-sm" id="relExpandAll">展开全部</button>
+        <button class="btn btn-sm" id="relCollapseAll">收起全部</button>
         <button class="btn btn-primary" id="relAdd">新增关系</button>
       </div>
     </div>
@@ -1037,24 +1264,45 @@ function renderRelations() {
     </div>`;
 
   $('#relAdd').onclick = () => openRelationForm();
+  $('#relExpandAll').onclick = () => {
+    const walkAll = (node) => {
+      if (node.children.length) relationTreeExpanded.add(node.id);
+      node.children.forEach(walkAll);
+    };
+    walkAll(relationTreeData());
+    renderRelations();
+  };
+  $('#relCollapseAll').onclick = () => {
+    relationTreeExpanded = new Set(['root', 'unassigned']);
+    renderRelations();
+  };
   $$('[data-sel]', $('#tabRelations')).forEach((el) => {
     el.onclick = () => {
       state.selectedRelationId = el.dataset.sel;
       renderRelations();
     };
   });
-  $$('.edge-line', $('#tabRelations')).forEach((el) => {
+  $$('.rt-rel', $('#tabRelations')).forEach((el) => {
     el.onclick = () => {
       const target = state.project.relations.find((r) => r.id === el.dataset.rel);
-      // 点击连线直接打开编辑表单，和导图里「点节点即编辑」保持一致
+      // 点击虚线直接打开编辑表单
       if (target) openRelationForm(target);
     };
   });
-  $$('.node-circle', $('#tabRelations')).forEach((el) => {
-    el.onclick = () => {
-      const c = state.project.characters.find((x) => x.id === el.dataset.char);
-      // 点击节点先看完整角色详情，详情弹窗内可继续编辑
-      openCharacterDetail(c);
+  $$('.rt-node.is-char', $('#tabRelations')).forEach((el) => {
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      const c = state.project.characters.find((x) => x.id === el.dataset.rtChar);
+      if (c) openCharacterDetail(c);
+    };
+  });
+  $$('[data-rt-toggle]', $('#tabRelations')).forEach((el) => {
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      const id = el.dataset.rtToggle;
+      if (relationTreeExpanded.has(id)) relationTreeExpanded.delete(id);
+      else relationTreeExpanded.add(id);
+      renderRelations();
     };
   });
   $$('[data-rel-edit]', $('#tabRelations')).forEach((b) => {
@@ -1094,20 +1342,21 @@ function renderRelations() {
 
 let relationGraphDrag = null;
 
-/** 关系图缩放与平移：与大纲导图同一套操作习惯，方便在大图上编辑 */
+/** 关系图缩放与平移：与大纲导图同一套操作习惯，方便在层级大树上移动 */
 function bindRelationGraph() {
   const svg = $('#relSvg');
   const canvas = $('#relCanvas');
   if (!svg || !canvas) return;
-  const W = 800;
-  const H = 460;
-  let scale = 1;
-  let tx = 0;
-  let ty = 0;
+  const W = 900;
+  const H = 520;
+  let scale = Number(svg.dataset.scale) || 1;
+  let tx = Number(svg.dataset.tx) || 0;
+  let ty = Number(svg.dataset.ty) || 0;
   let dragging = false;
   let lastX = 0;
   let lastY = 0;
   const apply = () => canvas.setAttribute('transform', `translate(${tx},${ty}) scale(${scale})`);
+  apply();
 
   // preserveAspectRatio=meet 会留白，换算鼠标坐标时要把偏移与缩放一起算进去
   const toViewBox = (clientX, clientY) => {
@@ -1126,7 +1375,7 @@ function bindRelationGraph() {
       e.preventDefault();
       const p = toViewBox(e.clientX, e.clientY);
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      const next = Math.min(2.5, Math.max(0.4, scale * factor));
+      const next = Math.min(2.5, Math.max(0.25, scale * factor));
       tx = p.x - (p.x - tx) * (next / scale);
       ty = p.y - (p.y - ty) * (next / scale);
       scale = next;
@@ -1138,7 +1387,7 @@ function bindRelationGraph() {
   svg.style.cursor = 'grab';
   svg.addEventListener('mousedown', (e) => {
     // 节点与连线保留点击编辑，只有空白处才进入拖拽平移
-    if (e.target.closest('.node-circle, .edge-line, .node-label, .edge-label')) return;
+    if (e.target.closest('.rt-node, .rt-rel, .edge-label, .rt-link')) return;
     dragging = true;
     lastX = e.clientX;
     lastY = e.clientY;

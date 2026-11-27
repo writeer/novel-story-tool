@@ -908,8 +908,10 @@ function renderLegacyMindmap() {
 const WORLD_CATEGORIES = ['地理', '势力', '历史', '规则', '物品', '其他'];
 let worldFilter = '全部';
 let worldKeyword = '';
-// 世界观两种展示方式：卡片网格 / 按标签分组的大纲
-let worldMode = 'card';
+// 世界观三种展示方式：卡片 / 层级树（势力上下级）/ 按标签分组
+let worldMode = 'tree';
+// 层级树里折叠的条目，只记当前会话，避免几百个节点一次性全展开
+const worldCollapsed = new Set();
 // 设定条目可能上千条，分页渲染；每页条数可调并记在本地
 const WORLD_PAGE_SIZES = [20, 30, 50];
 let worldPageSize = (() => {
@@ -949,8 +951,11 @@ function renderWorld() {
       <div class="world-toolbar-right">
         <div class="world-view-toggle" id="worldViewToggle">
           <button class="chip ${worldMode === 'card' ? 'active' : ''}" data-wmode="card">卡片</button>
-          <button class="chip ${worldMode === 'outline' ? 'active' : ''}" data-wmode="outline">大纲</button>
+          <button class="chip ${worldMode === 'tree' ? 'active' : ''}" data-wmode="tree">层级</button>
+          <button class="chip ${worldMode === 'outline' ? 'active' : ''}" data-wmode="outline">标签</button>
         </div>
+        <button class="btn btn-sm" id="worldExpandAll">展开全部</button>
+        <button class="btn btn-sm" id="worldCollapseAll">收起全部</button>
         <select class="select world-page-size" id="worldPageSize" title="每页显示条数">
           ${WORLD_PAGE_SIZES.map(
             (n) => `<option value="${n}" ${worldPageSize === n ? 'selected' : ''}>每页 ${n} 条</option>`
@@ -960,12 +965,23 @@ function renderWorld() {
       </div>
     </div>
 
-    <div class="${worldMode === 'card' ? 'world-grid' : 'world-outline'}" id="worldGrid"></div>
+    <div class="${worldMode === 'card' ? 'world-grid' : worldMode === 'tree' ? 'world-tree' : 'world-outline'}" id="worldGrid"></div>
     <div class="world-pager" id="worldPager"></div>`;
 
   renderWorldGrid();
 
   $('#worldAdd').onclick = () => openWorldForm();
+  $('#worldExpandAll').onclick = () => {
+    worldCollapsed.clear();
+    renderWorldGrid();
+  };
+  $('#worldCollapseAll').onclick = () => {
+    // 只收起有子级的条目，叶子节点不需要占一个展开状态
+    (state.project.world || []).forEach((w) => {
+      if ((state.project.world || []).some((x) => x.parentId === w.id)) worldCollapsed.add(w.id);
+    });
+    renderWorldGrid();
+  };
   $$('#worldFilter .chip').forEach((btn) => {
     btn.onclick = () => {
       worldFilter = btn.dataset.cat;
@@ -1017,6 +1033,12 @@ function renderWorldGrid() {
     return;
   }
 
+  // 层级树一次渲染完整势力树：父级/子级本身就是分页，翻页反而会切断上下级
+  if (worldMode === 'tree') {
+    renderWorldTree(grid);
+    return;
+  }
+
   // 每页 20 / 30 / 50 条可调；切换筛选或页大小时已把 worldPage 重置为 1
   const totalPages = Math.max(1, Math.ceil(total / worldPageSize));
   if (worldPage > totalPages) worldPage = totalPages;
@@ -1052,6 +1074,143 @@ function renderWorldGrid() {
   }
 
   renderWorldPager(start, pageEntries.length, total, totalPages);
+}
+
+/** 世界观层级树：父级由 parentId 决定，缺省时回退到 parent 名称匹配 */
+let worldExpanded = null;
+let worldExpandedProjectId = '';
+
+function worldTreeIndex() {
+  const list = state.project.world || [];
+  const byId = new Map(list.map((e) => [e.id, e]));
+  const byName = new Map();
+  list.forEach((e) => {
+    if (!byName.has(e.name)) byName.set(e.name, []);
+    byName.get(e.name).push(e);
+  });
+  const parentIdOf = (e) => {
+    if (e.parentId && byId.has(e.parentId)) return e.parentId;
+    if (e.parent) {
+      const cands = byName.get(e.parent) || [];
+      // 同名条目可能有多个（不同国家都有「度支司」），取层级更浅的作为上级
+      const pick = cands.find((x) => (x.level || 0) < (e.level || 0)) || cands[0];
+      if (pick && pick.id !== e.id) return pick.id;
+    }
+    return '';
+  };
+  const children = new Map();
+  list.forEach((e) => {
+    const pid = parentIdOf(e);
+    if (!pid) return;
+    if (!children.has(pid)) children.set(pid, []);
+    children.get(pid).push(e);
+  });
+  const roots = list.filter((e) => !parentIdOf(e));
+  return { list, byId, children, roots, parentIdOf };
+}
+
+function ensureWorldExpanded() {
+  if (worldExpanded && worldExpandedProjectId === state.project.id) return;
+  worldExpandedProjectId = state.project.id;
+  worldExpanded = new Set();
+  // 默认只展开到大陆级别，否则 500+ 节点一屏铺不完
+  (state.project.world || []).forEach((e) => {
+    if ((e.level || 0) <= 1) worldExpanded.add(e.id);
+  });
+}
+
+function renderWorldTree(box) {
+  ensureWorldExpanded();
+  const idx = worldTreeIndex();
+  const keyword = worldKeyword.trim().toLowerCase();
+  const hasFilter = worldFilter !== '全部' || Boolean(keyword);
+  const matches = (e) => {
+    const catOk = worldFilter === '全部' || e.category === worldFilter;
+    if (!catOk) return false;
+    if (!keyword) return true;
+    const text = `${e.name || ''}${e.description || ''}${(e.tags || []).join('')}`.toLowerCase();
+    return text.includes(keyword);
+  };
+
+  // 筛选时保留命中项的祖先链，避免层级断裂
+  let visible = null;
+  let forceOpen = null;
+  if (hasFilter) {
+    visible = new Set();
+    forceOpen = new Set();
+    idx.list.forEach((e) => {
+      if (!matches(e)) return;
+      visible.add(e.id);
+      let pid = idx.parentIdOf(e);
+      while (pid) {
+        visible.add(pid);
+        forceOpen.add(pid);
+        pid = idx.parentIdOf(idx.byId.get(pid));
+      }
+    });
+  }
+
+  const charCount = new Map();
+  (state.project.characters || []).forEach((c) => {
+    if (c.factionId) {
+      charCount.set(c.factionId, (charCount.get(c.factionId) || 0) + 1);
+    } else if (c.faction) {
+      const hit = idx.list.find((w) => w.name === c.faction && w.category === '势力');
+      if (hit) charCount.set(hit.id, (charCount.get(hit.id) || 0) + 1);
+    }
+  });
+
+  const renderNode = (e, depth) => {
+    if (visible && !visible.has(e.id)) return '';
+    const kids = (idx.children.get(e.id) || []).filter((k) => !visible || visible.has(k.id));
+    const open = forceOpen && forceOpen.has(e.id) ? true : worldExpanded.has(e.id);
+    const chars = charCount.get(e.id) || 0;
+    return `
+      <div class="wt-node" data-wid="${e.id}">
+        <div class="wt-row" style="padding-left:${depth * 18 + 6}px">
+          <button class="wt-toggle ${kids.length ? '' : 'leaf'}" data-wt-toggle="${e.id}" ${kids.length ? '' : 'disabled'}>
+            ${kids.length ? (open ? '▾' : '▸') : '·'}
+          </button>
+          <span class="world-cat">${h(e.category || '其他')}</span>
+          <span class="wt-name">${h(e.name)}</span>
+          <span class="wt-meta">${kids.length ? `${kids.length} 项下级` : ''}${kids.length && chars ? ' · ' : ''}${chars ? `${chars} 人` : ''}</span>
+          <span class="wt-ops">
+            <button class="btn btn-sm btn-ghost" data-world-edit="${e.id}">编辑</button>
+            <button class="btn btn-sm btn-ghost" data-world-del="${e.id}">删除</button>
+          </span>
+        </div>
+        ${e.description ? `<p class="wt-desc" style="padding-left:${depth * 18 + 34}px">${h(truncate(e.description, 110))}</p>` : ''}
+        ${kids.length && open ? `<div class="wt-children">${kids.map((k) => renderNode(k, depth + 1)).join('')}</div>` : ''}
+      </div>`;
+  };
+
+  const roots = idx.roots.filter((e) => !visible || visible.has(e.id));
+  box.innerHTML = roots.length
+    ? `<div class="wt-head"><span class="hint">共 ${idx.list.length} 条 · 层级深度按上级关系自动计算</span></div>
+       <div class="wt-list">${roots.map((e) => renderNode(e, 0)).join('')}</div>`
+    : `<div class="empty">没有符合条件的条目</div>`;
+
+  $$('[data-wt-toggle]', box).forEach((btn) => {
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      const id = btn.dataset.wtToggle;
+      if (worldExpanded.has(id)) worldExpanded.delete(id);
+      else worldExpanded.add(id);
+      renderWorldTree(box);
+    };
+  });
+  $$('.wt-row', box).forEach((row) => {
+    row.onclick = (ev) => {
+      if (ev.target.closest('[data-world-edit]') || ev.target.closest('[data-world-del]') || ev.target.closest('[data-wt-toggle]')) return;
+      const node = row.closest('.wt-node');
+      if (!node) return;
+      const id = node.dataset.wid;
+      if (worldExpanded.has(id)) worldExpanded.delete(id);
+      else worldExpanded.add(id);
+      renderWorldTree(box);
+    };
+  });
+  bindWorldCardActions(box);
 }
 
 /** 分页条：显示当前范围与页码，上一页 / 下一页 */
@@ -1181,6 +1340,37 @@ function renderWorldOutline(box, entries) {
   bindWorldCardActions(box);
 }
 
+function worldParentOptions(entry) {
+  const idx = worldTreeIndex();
+  const blocked = new Set();
+  if (entry && entry.id) {
+    blocked.add(entry.id);
+    // 不能把上级设成自己的下级，否则层级树会成环
+    idx.list.forEach((e) => {
+      let pid = idx.parentIdOf(e);
+      while (pid) {
+        if (pid === entry.id) {
+          blocked.add(e.id);
+          break;
+        }
+        pid = idx.parentIdOf(idx.byId.get(pid));
+      }
+    });
+  }
+  const rows = idx.list.filter((e) => !blocked.has(e.id));
+  return (
+    `<option value="">— 无（顶级）—</option>` +
+    rows
+      .map(
+        (e) =>
+          `<option value="${e.id}" ${entry && entry.parentId === e.id ? 'selected' : ''}>${'　'.repeat(
+            Math.max(0, (e.level || 1) - 1)
+          )}${h(e.name)}</option>`
+      )
+      .join('')
+  );
+}
+
 function openWorldForm(entry) {
   const editing = Boolean(entry);
   const e = entry || {};
@@ -1195,6 +1385,7 @@ function openWorldForm(entry) {
           </select>
         </div>
       </div>
+      <div class="field"><label>上级势力 / 地区</label><select class="select" id="wParent">${worldParentOptions(entry)}</select></div>
       <div class="field"><label>标签（用逗号分隔）</label><input class="input" id="wTags" value="${h((e.tags || []).join('，'))}" placeholder="例如：宗门，剑修，正道" /></div>
       <div class="field"><label>描述</label><textarea class="textarea" id="wDesc" style="min-height:140px" placeholder="位置、历史、规则、与主线的关系……">${h(e.description || '')}</textarea></div>`,
     footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="wSave">保存</button>`
@@ -1203,6 +1394,8 @@ function openWorldForm(entry) {
   $('#wSave', root).onclick = async () => {
     const name = $('#wName', root).value.trim();
     if (!name) return toast('请填写名称', 'error');
+    const parentId = $('#wParent', root).value;
+    const parent = parentId ? (state.project.world || []).find((w) => w.id === parentId) : null;
     const body = {
       name,
       category: $('#wCat', root).value,
@@ -1210,7 +1403,10 @@ function openWorldForm(entry) {
         .value.split(/[,，、]/)
         .map((t) => t.trim())
         .filter(Boolean),
-      description: $('#wDesc', root).value
+      description: $('#wDesc', root).value,
+      parentId,
+      parent: parent ? parent.name : '',
+      level: parent ? (parent.level || 1) + 1 : 1
     };
     try {
       if (editing) {
@@ -1237,7 +1433,9 @@ function openWorldForm(entry) {
 function openCharacterDetail(c) {
   if (!c) return;
   const rows = [
+    ['所属势力', c.factionPath && c.factionPath.length ? c.factionPath.join(' > ') : c.faction],
     ['定位', c.role],
+    ['境界', c.realm],
     ['年龄', c.age],
     ['性别', c.gender],
     ['性格', c.personality],

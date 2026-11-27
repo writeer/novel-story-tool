@@ -367,7 +367,7 @@ button { cursor: pointer; }
   overflow: hidden;
   position: relative;
 }
-.graph-wrap svg { display: block; width: 100%; height: 460px; }
+.graph-wrap svg { display: block; width: 100%; height: 560px; }
 .node-circle {
   fill: var(--node-fill);
   stroke: var(--primary);
@@ -677,3 +677,37 @@ button { cursor: pointer; }
   .nav-tabs { display: none; }
   .topbar-project { display: none; }
 }
+
+/* ---------------- 关系图：势力层级思维导图 ---------------- */
+.rt-link {
+  fill: none;
+  stroke: var(--mm-link);
+  stroke-width: 1.4;
+}
+.rt-node rect {
+  fill: var(--panel);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+.rt-node.faction rect { fill: var(--panel-soft); cursor: pointer; }
+.rt-node.faction:hover rect { fill: var(--primary-soft); }
+.rt-node.root rect { fill: var(--primary); stroke: var(--primary); }
+.rt-node.is-char rect {
+  fill: var(--node-fill);
+  stroke: var(--primary);
+  stroke-width: 1.2;
+  cursor: pointer;
+}
+.rt-node.is-char:hover rect { fill: var(--primary-soft); }
+.rt-label { font-size: 12px; fill: var(--text); pointer-events: none; }
+.rt-node.root .rt-label { fill: #fff; font-weight: 600; }
+.rt-caret { font-size: 11px; fill: var(--text-3); pointer-events: none; }
+.rt-count { font-size: 10px; fill: var(--text-3); pointer-events: none; }
+.rt-rel {
+  fill: none;
+  stroke: #94a3b8;
+  stroke-width: 1.4;
+  stroke-dasharray: 5 4;
+  cursor: pointer;
+}
+.rt-rel:hover, .rt-rel.active { stroke: var(--primary); stroke-width: 2.2; }

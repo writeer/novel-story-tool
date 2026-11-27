@@ -1031,3 +1031,66 @@
   flex-wrap: wrap;
 }
 .world-pager-actions { display: flex; align-items: center; gap: 8px; }
+
+/* ---------------- 世界观层级树 ---------------- */
+.wt-head { margin-bottom: 8px; }
+.wt-list {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 0;
+}
+.wt-node { border-bottom: 1px solid var(--border); }
+.wt-node:last-child { border-bottom: none; }
+.wt-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 6px;
+  cursor: pointer;
+  transition: background .15s;
+}
+.wt-row:hover { background: var(--panel-soft); }
+.wt-toggle {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  font-size: 11px;
+  flex: none;
+  cursor: pointer;
+}
+.wt-toggle.leaf { color: var(--text-3); cursor: default; }
+.wt-name {
+  font-size: 13px;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-meta { font-size: 11px; color: var(--text-3); }
+.wt-ops { margin-left: auto; display: flex; gap: 2px; flex: none; opacity: 0; }
+.wt-row:hover .wt-ops { opacity: 1; }
+.wt-desc { margin: 0 0 6px; font-size: 12px; color: var(--text-3); line-height: 1.6; }
+.wt-children { margin-left: 22px; border-left: 1px dashed var(--border); }
+
+/* ---------------- 角色按势力分组 ---------------- */
+.char-groups { display: flex; flex-direction: column; gap: 22px; }
+.char-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.char-group-name { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.char-group-name h3 { margin: 0; font-size: 15px; }
+.char-group-path { font-size: 11px; color: var(--text-3); }
+.char-group-head em { font-style: normal; font-size: 12px; color: var(--text-3); }
+.char-faction-filter { width: auto; max-width: 280px; flex: none; }
+.char-faction-line { color: var(--text-3); }

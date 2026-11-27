@@ -92,18 +92,15 @@ app.delete('/api/projects/:id', (req, res) => {
 
 /* ------------------------------ 角色 ------------------------------ */
 
-// 新增角色
-app.post('/api/projects/:id/characters', (req, res) => {
-  const project = store.readProject(req.params.id);
-  if (!project) return fail(res, 404, '项目不存在');
-  const body = req.body || {};
-  if (!body.name || !String(body.name).trim()) return fail(res, 400, '角色名不能为空');
-  const character = {
+/** 角色字段白名单：新增/批量/修改共用，避免各处漏字段 */
+function buildCharacter(body) {
+  return {
     id: store.genId('char'),
     name: String(body.name).trim(),
     role: body.role || '配角',
     age: body.age || '',
     gender: body.gender || '',
+    realm: body.realm || '',
     personality: body.personality || '',
     background: body.background || '',
     arc: body.arc || '',
@@ -112,8 +109,22 @@ app.post('/api/projects/:id/characters', (req, res) => {
     secrets: body.secrets || '',
     // 人物小传：角色档案里的长文，写入后会出现在角色详情中
     bio: body.bio || '',
-    notes: body.notes || ''
+    notes: body.notes || '',
+    // 势力归属：factionId 用来和大纲树精确关联，factionPath 是从大陆到直属势力的名称链
+    faction: body.faction || '',
+    factionId: body.factionId || '',
+    factionPath: Array.isArray(body.factionPath) ? body.factionPath : [],
+    tags: Array.isArray(body.tags) ? body.tags.filter(Boolean) : []
   };
+}
+
+// 新增角色
+app.post('/api/projects/:id/characters', (req, res) => {
+  const project = store.readProject(req.params.id);
+  if (!project) return fail(res, 404, '项目不存在');
+  const body = req.body || {};
+  if (!body.name || !String(body.name).trim()) return fail(res, 400, '角色名不能为空');
+  const character = buildCharacter(body);
   project.characters.push(character);
   store.writeProject(project);
   ok(res, character);
@@ -127,21 +138,7 @@ app.post('/api/projects/:id/characters/batch', (req, res) => {
   const created = [];
   list.forEach((c) => {
     if (!c || !c.name) return;
-    const character = {
-      id: store.genId('char'),
-      name: String(c.name).trim(),
-      role: c.role || '配角',
-      age: c.age || '',
-      gender: c.gender || '',
-      personality: c.personality || '',
-      background: c.background || '',
-      arc: c.arc || '',
-      appearance: c.appearance || '',
-      quotes: Array.isArray(c.quotes) ? c.quotes : [],
-      secrets: c.secrets || '',
-      bio: c.bio || '',
-      notes: c.notes || ''
-    };
+    const character = buildCharacter(c);
     project.characters.push(character);
     created.push(character);
   });
@@ -155,11 +152,13 @@ app.put('/api/projects/:id/characters/:cid', (req, res) => {
   if (!project) return fail(res, 404, '项目不存在');
   const character = project.characters.find((c) => c.id === req.params.cid);
   if (!character) return fail(res, 404, '角色不存在');
-  const fields = ['name', 'role', 'age', 'gender', 'personality', 'background', 'arc', 'appearance', 'secrets', 'notes', 'bio'];
+  const fields = ['name', 'role', 'age', 'gender', 'realm', 'personality', 'background', 'arc', 'appearance', 'secrets', 'notes', 'bio', 'faction', 'factionId'];
   fields.forEach((f) => {
     if (typeof req.body[f] === 'string') character[f] = req.body[f];
   });
   if (Array.isArray(req.body.quotes)) character.quotes = req.body.quotes;
+  if (Array.isArray(req.body.factionPath)) character.factionPath = req.body.factionPath;
+  if (Array.isArray(req.body.tags)) character.tags = req.body.tags.filter(Boolean);
   store.writeProject(project);
   ok(res, character);
 });
@@ -538,8 +537,22 @@ function normalizeWorldEntry(raw) {
     name: body.name || '未命名条目',
     category: WORLD_CATEGORIES.includes(body.category) ? body.category : '其他',
     description: body.description || '',
-    tags: Array.isArray(body.tags) ? body.tags.filter(Boolean) : []
+    tags: Array.isArray(body.tags) ? body.tags.filter(Boolean) : [],
+    // 势力分级：parentId 指向上级条目，parent 存名称便于阅读与导出
+    parent: typeof body.parent === 'string' ? body.parent : '',
+    parentId: typeof body.parentId === 'string' ? body.parentId : '',
+    level: Number.isFinite(Number(body.level)) ? Number(body.level) : 0
   };
+}
+
+function worldPatchFields(entry, body) {
+  if (typeof body.name === 'string') entry.name = body.name;
+  if (typeof body.description === 'string') entry.description = body.description;
+  if (WORLD_CATEGORIES.includes(body.category)) entry.category = body.category;
+  if (Array.isArray(body.tags)) entry.tags = body.tags.filter(Boolean);
+  if (typeof body.parent === 'string') entry.parent = body.parent;
+  if (typeof body.parentId === 'string') entry.parentId = body.parentId;
+  if (body.level !== undefined && Number.isFinite(Number(body.level))) entry.level = Number(body.level);
 }
 
 app.get('/api/projects/:id/world', (req, res) => {
@@ -574,11 +587,7 @@ app.put('/api/projects/:id/world/:wid', (req, res) => {
   if (!project) return fail(res, 404, '项目不存在');
   const entry = project.world.find((w) => w.id === req.params.wid);
   if (!entry) return fail(res, 404, '条目不存在');
-  const body = req.body || {};
-  if (typeof body.name === 'string') entry.name = body.name;
-  if (typeof body.description === 'string') entry.description = body.description;
-  if (WORLD_CATEGORIES.includes(body.category)) entry.category = body.category;
-  if (Array.isArray(body.tags)) entry.tags = body.tags.filter(Boolean);
+  worldPatchFields(entry, req.body || {});
   store.writeProject(project);
   ok(res, entry);
 });
