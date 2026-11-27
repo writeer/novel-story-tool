@@ -2257,6 +2257,8 @@ function projectContext() {
       personality: c.personality,
       background: c.background,
       arc: c.arc,
+      // 小传可能很长，只带开头一段，避免上下文被单个人物撑爆
+      bio: (c.bio || '').slice(0, 400),
       notes: (c.notes || '').slice(0, 300)
     })),
     relations: p.relations.map((r) => ({

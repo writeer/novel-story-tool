@@ -1,20 +1,65 @@
 /* ============================================================
- * AI 助手抽屉：剧情问答 + 剧情修改
+ * AI 助手抽屉：多能力聊天
+ * 能力：剧情问答 / 使用说明 / 改写正文 / 查找错别字 / 分析地图
  * 依赖 app.js 的全局工具（state、api、streamGenerate、projectContext、h、$、$$、toast）
  * ============================================================ */
 
-const assistantState = {
-  open: false,
-  tab: 'qa',
-  // 问答消息只存在内存里，切换项目时清空，避免串书
-  messages: [],
-  projectId: null,
-  reviseText: '',
-  reviseResult: '',
-  busy: false
+const ASSISTANT_MODES = [
+  { id: 'qa', label: '剧情问答' },
+  { id: 'help', label: '使用说明' },
+  { id: 'revise', label: '改正文' },
+  { id: 'proof', label: '查错别字' },
+  { id: 'map', label: '分析地图' }
+];
+
+const ASSISTANT_SUGGESTIONS = {
+  qa: [
+    '帮我梳理当前主线的三个主要矛盾',
+    '主角和反派的目标冲突在哪里',
+    '哪些伏笔还没有回收',
+    '现有势力格局是否合理，哪里容易出问题'
+  ],
+  help: [
+    '怎么新建分卷和章节',
+    '人物小传在哪里写',
+    '大纲导图怎么编辑节点',
+    '作品数据存在哪里，怎么导出'
+  ],
+  revise: ['让对话更口语', '加强冲突张力', '删减冗余描写', '保持情节，只改文风'],
+  proof: ['只找错别字和标点', '同时检查病句和重复用词', '指出用词不当的地方'],
+  map: ['按山脉和河流划分势力边界', '找出最容易发生冲突的区域', '分析现有势力分布是否合理']
 };
 
-/** 极简 Markdown 渲染：标题、列表、粗体、行内代码，够问答用即可 */
+const ASSISTANT_EMPTY = {
+  qa: '基于当前作品的人物、关系、世界观、大纲与地图势力回答问题。拿不准的地方，AI 会直接说「现有设定没有提到」，不会编造。',
+  help: '这里回答工具本身怎么用：某个按钮在哪、某个功能怎么操作、完整流程是什么。',
+  revise: '先在下方选择章节，再用一句话说明怎么改。AI 返回改写后的完整正文，点「写回章节」并确认后才会替换原稿。',
+  proof: '选择章节，或把要校对的文字直接粘贴到输入框。AI 会逐条列出错别字、标点与病句，不会擅自改写全文。',
+  map: '选择一张已上传底图的地图，AI 会结合现有势力、区域与据点做识图分析；模型不支持图像时会退化为按文字设定分析。'
+};
+
+const ASSISTANT_PLACEHOLDER = {
+  qa: '问任何剧情问题，例如：第三章的冲突够不够，怎么加强？',
+  help: '例如：怎么新建分卷？人物小传在哪里写？',
+  revise: '说明怎么改，例如：把这段改成两人正面摊牌，保留原有信息',
+  proof: '可补充要求，例如：只找错别字和标点；也可以直接粘贴文本校对',
+  map: '可选分析要求，例如：按山脉与河流划分势力边界'
+};
+
+const assistantState = {
+  open: false,
+  mode: 'qa',
+  // 同一时刻只允许一个生成，避免并发把上下文搅乱
+  busy: false,
+  projectId: null,
+  chapterId: null,
+  mapId: null,
+  seq: 0,
+  // 每种能力独立线程：校对/改写产生的长文不会污染剧情问答的上下文
+  threads: { qa: [], help: [], revise: [], proof: [], map: [] }
+};
+
+/** 极简 Markdown 渲染：标题、列表、粗体、行内代码，够聊天用即可 */
 function liteMarkdown(text) {
   const lines = String(text || '').split('\n');
   const out = [];
@@ -45,6 +90,8 @@ function liteMarkdown(text) {
   return out.join('');
 }
 
+/* ------------------------------ 抽屉骨架 ------------------------------ */
+
 function buildAssistant() {
   const el = $('#aiDrawer');
   if (!el) return;
@@ -54,43 +101,117 @@ function buildAssistant() {
         <span>AI 助手</span>
         <em>${state.project ? h(state.project.name) : ''}</em>
       </div>
-      <div class="drawer-tabs">
-        <button class="drawer-tab ${assistantState.tab === 'qa' ? 'active' : ''}" data-atab="qa">剧情问答</button>
-        <button class="drawer-tab ${assistantState.tab === 'revise' ? 'active' : ''}" data-atab="revise">剧情修改</button>
-      </div>
       <button class="drawer-close" id="drawerClose">×</button>
+    </div>
+    <div class="drawer-modes">
+      ${ASSISTANT_MODES.map(
+        (m) => `<button class="drawer-tab ${assistantState.mode === m.id ? 'active' : ''}" data-amode="${m.id}">${m.label}</button>`
+      ).join('')}
     </div>
     <div class="drawer-body" id="drawerBody"></div>`;
 
-  $$('[data-atab]', el).forEach((b) => {
+  $$('[data-amode]', el).forEach((b) => {
     b.onclick = () => {
-      assistantState.tab = b.dataset.atab;
-      buildAssistant();
+      assistantState.mode = b.dataset.amode;
+      $$('[data-amode]', el).forEach((x) => x.classList.toggle('active', x.dataset.amode === assistantState.mode));
+      renderAssistantMode();
     };
   });
   $('#drawerClose').onclick = () => Assistant.close();
-  if (assistantState.tab === 'qa') renderQaTab();
-  else renderReviseTab();
+  renderAssistantMode();
 }
 
-/* ------------------------------ 剧情问答 ------------------------------ */
+function currentThread() {
+  return assistantState.threads[assistantState.mode] || [];
+}
 
-const QA_SUGGESTIONS = [
-  '帮我梳理当前主线的三个主要矛盾',
-  '主角和反派的目标冲突在哪里',
-  '哪些伏笔还没有回收',
-  '现有势力格局是否合理，哪里容易出问题'
-];
+/** 章节/地图选择在项目数据变化后可能失效，渲染前统一校正 */
+function normalizeAssistantTargets() {
+  const chapters = state.project.chapters || [];
+  if (assistantState.chapterId === null) {
+    const first = [...chapters].sort((a, b) => (a.chapter || 0) - (b.chapter || 0))[0];
+    assistantState.chapterId = first ? first.id : '';
+  } else if (assistantState.chapterId && !chapters.some((c) => c.id === assistantState.chapterId)) {
+    const first = [...chapters].sort((a, b) => (a.chapter || 0) - (b.chapter || 0))[0];
+    assistantState.chapterId = first ? first.id : '';
+  }
+  const maps = (state.project.maps || []).filter((m) => m.image);
+  if (!assistantState.mapId || !maps.some((m) => m.id === assistantState.mapId)) {
+    assistantState.mapId = maps[0] ? maps[0].id : '';
+  }
+}
 
-function renderQaTab() {
+function currentAssistantChapter() {
+  return (state.project.chapters || []).find((c) => c.id === assistantState.chapterId) || null;
+}
+
+function currentAssistantMap() {
+  return (state.project.maps || []).find((m) => m.id === assistantState.mapId && m.image) || null;
+}
+
+function assistantChapterOptions() {
+  return (state.project.chapters || [])
+    .slice()
+    .sort((a, b) => (a.chapter || 0) - (b.chapter || 0))
+    .map(
+      (c) =>
+        `<option value="${c.id}" ${assistantState.chapterId === c.id ? 'selected' : ''}>第 ${c.chapter || '?'} 章 · ${h(c.title)}</option>`
+    )
+    .join('');
+}
+
+function assistantMapOptions() {
+  return (state.project.maps || [])
+    .filter((m) => m.image)
+    .map(
+      (m) => `<option value="${m.id}" ${assistantState.mapId === m.id ? 'selected' : ''}>${h(m.name)}</option>`
+    )
+    .join('');
+}
+
+function assistantModeBarHtml(mode) {
+  if (mode === 'revise' || mode === 'proof') {
+    const noChapter = !(state.project.chapters || []).length;
+    const manualOption = mode === 'proof' ? '<option value="">输入框中的文本</option>' : '';
+    return `
+      <div class="drawer-modebar">
+        <label>${mode === 'proof' ? '校对对象' : '修改章节'}</label>
+        <select class="select" id="asChapter" ${noChapter && mode === 'revise' ? 'disabled' : ''}>
+          ${manualOption}${assistantChapterOptions()}
+        </select>
+      </div>
+      ${noChapter ? '<p class="hint" style="margin:0">还没有章节，可到「写作」页创建，或把文本粘贴到输入框校对。</p>' : ''}`;
+  }
+  if (mode === 'map') {
+    // 只列有底图的地图：没有底图时模型无从识图，提前说明比发送后报错更好
+    const maps = (state.project.maps || []).filter((m) => m.image);
+    if (!maps.length) {
+      return '<div class="drawer-modebar"><label>分析地图</label><span class="hint">还没有上传底图的地图，先到「地图」页上传底图</span></div>';
+    }
+    return `
+      <div class="drawer-modebar">
+        <label>分析地图</label>
+        <select class="select" id="asMap">${assistantMapOptions()}</select>
+      </div>`;
+  }
+  return '';
+}
+
+/* ------------------------------ 渲染 ------------------------------ */
+
+function renderAssistantMode() {
   const body = $('#drawerBody');
+  if (!body) return;
+  normalizeAssistantTargets();
+  const mode = assistantState.mode;
   body.innerHTML = `
+    ${assistantModeBarHtml(mode)}
     <div class="qa-messages" id="qaMessages"></div>
     <div class="qa-suggest" id="qaSuggest">
-      ${QA_SUGGESTIONS.map((s) => `<button class="chip" data-qa-suggest="${h(s)}">${h(s)}</button>`).join('')}
+      ${ASSISTANT_SUGGESTIONS[mode].map((s) => `<button class="chip" data-qa-suggest="${h(s)}">${h(s)}</button>`).join('')}
     </div>
     <div class="qa-input">
-      <textarea class="textarea" id="qaInput" rows="3" placeholder="问任何剧情问题，例如：第三章的冲突够不够，怎么加强？"></textarea>
+      <textarea class="textarea" id="qaInput" rows="3" placeholder="${h(ASSISTANT_PLACEHOLDER[mode])}"></textarea>
       <div class="qa-actions">
         <span class="hint" id="qaStatus"></span>
         <button class="btn btn-sm" id="qaClear">清空</button>
@@ -98,247 +219,277 @@ function renderQaTab() {
       </div>
     </div>`;
 
-  renderQaMessages();
+  const chapterSelect = $('#asChapter');
+  if (chapterSelect) {
+    chapterSelect.onchange = () => {
+      assistantState.chapterId = chapterSelect.value;
+    };
+  }
+  const mapSelect = $('#asMap');
+  if (mapSelect) {
+    mapSelect.onchange = () => {
+      assistantState.mapId = mapSelect.value;
+    };
+  }
+
+  renderAssistantMessages();
 
   $$('#qaSuggest .chip').forEach((b) => {
     b.onclick = () => {
-      $('#qaInput').value = b.dataset.qaSuggest;
-      $('#qaInput').focus();
+      const input = $('#qaInput');
+      if (!input) return;
+      input.value = b.dataset.qaSuggest;
+      input.focus();
     };
   });
   $('#qaClear').onclick = () => {
-    assistantState.messages = [];
-    renderQaMessages();
+    assistantState.threads[mode] = [];
+    renderAssistantMessages();
   };
-  $('#qaSend').onclick = askQuestion;
+  $('#qaSend').onclick = () => sendAssistantMessage();
   $('#qaInput').addEventListener('keydown', (e) => {
     // Enter 发送，Shift+Enter 换行
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      askQuestion();
+      sendAssistantMessage();
     }
   });
   $('#qaInput').focus();
 }
 
-function renderQaMessages() {
+function renderAssistantMessages() {
   const box = $('#qaMessages');
   if (!box) return;
-  if (!assistantState.messages.length) {
-    box.innerHTML = `<div class="qa-empty">
-      基于当前作品的人物、关系、世界观、大纲与地图势力回答问题。<br/>
-      拿不准的地方，AI 会直接说「现有设定没有提到」，不会编造。
-    </div>`;
+  const mode = assistantState.mode;
+  const thread = currentThread();
+  if (!thread.length) {
+    box.innerHTML = `<div class="qa-empty">${ASSISTANT_EMPTY[mode]}</div>`;
     return;
   }
-  box.innerHTML = assistantState.messages
+  box.innerHTML = thread
     .map((m) => {
       if (m.role === 'user') {
         return `<div class="qa-msg user"><div class="bubble">${h(m.text)}</div></div>`;
       }
-      return `<div class="qa-msg ai"><div class="bubble">${m.pending && !m.text ? '<span class="dots">思考中…</span>' : liteMarkdown(m.text)}</div></div>`;
+      const bubble =
+        m.pending && !m.text ? '<span class="dots">思考中…</span>' : liteMarkdown(m.text);
+      const actions = m.revised
+        ? `<div class="msg-actions">
+             <button class="btn btn-sm" data-msg-copy="${m.id}">复制结果</button>
+             <button class="btn btn-sm btn-primary" data-msg-apply="${m.id}">写回章节</button>
+           </div>`
+        : '';
+      return `<div class="qa-msg ai"><div class="ai-block"><div class="bubble">${bubble}</div>${actions}</div></div>`;
     })
     .join('');
   box.scrollTop = box.scrollHeight;
+
+  $$('[data-msg-copy]', box).forEach((b) => {
+    b.onclick = async () => {
+      const msg = currentThread().find((m) => String(m.id) === b.dataset.msgCopy);
+      if (!msg || !msg.revised) return toast('这条结果没有可复制的正文', 'error');
+      try {
+        await navigator.clipboard.writeText(msg.revised);
+        toast('已复制改写结果', 'success');
+      } catch (e) {
+        toast('复制失败，请手动选中复制', 'error');
+      }
+    };
+  });
+  $$('[data-msg-apply]', box).forEach((b) => {
+    b.onclick = () => applyAssistantRevision(b.dataset.msgApply);
+  });
 }
 
-async function askQuestion() {
-  if (assistantState.busy) return toast('上一轮还在生成，请稍候', 'error');
-  const input = $('#qaInput');
-  const question = input.value.trim();
-  if (!question) return toast('请先输入问题', 'error');
-  input.value = '';
-  assistantState.messages.push({ role: 'user', text: question });
-  const answer = { role: 'ai', text: '', pending: true };
-  assistantState.messages.push(answer);
-  renderQaMessages();
+/* ------------------------------ 发送与生成 ------------------------------ */
 
-  assistantState.busy = true;
-  $('#qaStatus').textContent = '生成中…';
-  $('#qaSend').disabled = true;
+/** 只带最近几轮问答，避免把整段章节正文重复塞进上下文 */
+function buildAssistantHistory(thread) {
+  return thread
+    .filter((m) => !m.pending && m.text && (m.role === 'user' || m.role === 'ai'))
+    .slice(-6)
+    .map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.text }));
+}
+
+function mapAssistantContext(map) {
+  const facName = (id) => {
+    const f = (map.factions || []).find((x) => x.id === id);
+    return f ? f.name : '未归属';
+  };
+  return {
+    ...projectContext(),
+    map: {
+      name: map.name,
+      factions: (map.factions || []).map((f) => ({ name: f.name, note: f.note })),
+      regions: (map.regions || []).map((r) => ({ name: r.name, faction: facName(r.factionId) })),
+      markers: (map.markers || []).map((m) => ({ name: m.name, faction: facName(m.factionId) }))
+    }
+  };
+}
+
+function setAssistantBusy(on, statusText) {
+  assistantState.busy = on;
+  const status = $('#qaStatus');
+  if (status) status.textContent = on ? statusText || '生成中…' : '';
+  const send = $('#qaSend');
+  if (send) send.disabled = on;
+}
+
+async function sendAssistantMessage() {
+  if (assistantState.busy) return toast('上一轮还在生成，请稍候', 'error');
+  const inputEl = $('#qaInput');
+  if (!inputEl) return;
+  const text = inputEl.value.trim();
+  const mode = assistantState.mode;
+  const thread = currentThread();
+
+  let task;
+  if (mode === 'revise') {
+    const ch = currentAssistantChapter();
+    if (!ch) return toast('当前作品还没有章节，先到「写作」页创建', 'error');
+    if (!(ch.content || '').trim()) return toast('该章节还没有正文', 'error');
+    if (!text) return toast('请填写修改要求，例如：让对话更口语', 'error');
+    task = {
+      scene: 'plot_revise',
+      input: `修改要求：${text}\n\n原文：\n${ch.content}`,
+      options: { temperature: 0.5, maxTokens: 6000 },
+      display: text,
+      chapterId: ch.id
+    };
+  } else if (mode === 'proof') {
+    const ch = currentAssistantChapter();
+    if (ch) {
+      if (!(ch.content || '').trim()) return toast('该章节还没有正文', 'error');
+      task = {
+        scene: 'proofread',
+        input: `校对目标：第 ${ch.chapter || '?'} 章《${ch.title}》\n校对要求：${text || '检查错别字、同音字、标点与明显病句'}\n\n原文：\n${ch.content}`,
+        options: { plainText: true, temperature: 0.3, maxTokens: 3000 },
+        display: `校对第 ${ch.chapter || '?'} 章《${ch.title}》${text ? `：${text}` : ''}`
+      };
+    } else {
+      if (text.length < 10) return toast('请选择章节，或把要校对的文本粘贴到输入框', 'error');
+      task = {
+        scene: 'proofread',
+        input: text,
+        options: { plainText: true, temperature: 0.3, maxTokens: 3000 },
+        display: `校对文本（${text.length} 字）`
+      };
+    }
+  } else if (mode === 'map') {
+    const map = currentAssistantMap();
+    if (!map) return toast('先到「地图」页新建地图并上传底图', 'error');
+    task = {
+      scene: 'map_analyze',
+      input: text || '请分析这张地图的地理格局，给出势力分配建议。',
+      options: { maxTokens: 2000 },
+      display: text || '分析当前地图的势力格局',
+      map
+    };
+  } else {
+    if (!text) return toast(mode === 'help' ? '请描述你想了解的操作' : '请先输入问题', 'error');
+    task = {
+      scene: mode === 'help' ? 'app_help' : 'plot_qa',
+      input: text,
+      options: { plainText: true, temperature: mode === 'help' ? 0.3 : 0.6, maxTokens: 1600 },
+      display: text,
+      history: buildAssistantHistory(thread)
+    };
+  }
+
+  inputEl.value = '';
+  thread.push({ role: 'user', text: task.display });
+  const answer = { id: ++assistantState.seq, role: 'ai', text: '', pending: true, chapterId: task.chapterId || '' };
+  thread.push(answer);
+  renderAssistantMessages();
+  setAssistantBusy(true);
+
   try {
-    const data = await streamGenerate(
-      'plot_qa',
-      question,
-      projectContext(),
-      (delta) => {
-        answer.text += delta;
-        answer.pending = false;
-        renderQaMessages();
-      },
-      { plainText: true, temperature: 0.6, maxTokens: 1500 }
-    );
-    // 流式场景不强制 JSON；若模型仍返回 JSON，就取 content 字段
-    answer.pending = false;
-    if (data.parsed && data.parsed.content) answer.text = data.parsed.content;
-    if (!answer.text.trim()) answer.text = data.raw || '（模型没有返回内容）';
+    if (task.scene === 'plot_revise') {
+      // 结构化输出不走流式，避免把半截 JSON 展示给作者
+      setAssistantBusy(true, '改写中…');
+      const data = await api('/api/ai/generate', 'POST', {
+        scene: task.scene,
+        input: task.input,
+        context: projectContext(),
+        options: task.options
+      });
+      const parsed = data.parsed || {};
+      const d = parsed.data || {};
+      answer.pending = false;
+      answer.revised = d.text || '';
+      if (!answer.revised) {
+        answer.text = data.parseError
+          ? `没有取到可写回的正文：${data.parseError}`
+          : parsed.content || data.raw || '（模型没有返回内容）';
+      } else {
+        const notes = Array.isArray(d.notes) && d.notes.length ? `\n\n**改动点**\n${d.notes.map((n) => `- ${n}`).join('\n')}` : '';
+        answer.text = `${parsed.content || '已生成改写结果。'}${notes}`;
+      }
+    } else if (task.scene === 'map_analyze') {
+      setAssistantBusy(true, '读取底图并分析…');
+      const imageDataUrl = await mapImageDataUrl(task.map);
+      const payload = {
+        scene: task.scene,
+        input: task.input,
+        context: mapAssistantContext(task.map),
+        options: { ...task.options, images: [imageDataUrl] }
+      };
+      let data;
+      try {
+        data = await api('/api/ai/generate', 'POST', payload);
+      } catch (e) {
+        // 部分模型不支持图像输入：退化为纯文字分析，并明确告知作者
+        const msg = String(e.message || '');
+        if (!/image|图片|vision|400/i.test(msg)) throw e;
+        toast('当前模型不接受图像输入，已改为按文字设定分析');
+        data = await api('/api/ai/generate', 'POST', {
+          ...payload,
+          input: `${payload.input}\n\n注意：当前模型无法读取地图图像，请只基于文字设定分析。`,
+          options: { ...task.options }
+        });
+      }
+      const parsed = data.parsed || {};
+      answer.pending = false;
+      answer.text = parsed.content || data.raw || '（模型没有返回内容）';
+      if (data.parseError && !parsed.content) answer.text = `${data.parseError}\n\n${data.raw || ''}`;
+    } else {
+      const data = await streamGenerate(
+        task.scene,
+        task.input,
+        projectContext(),
+        (delta) => {
+          answer.text += delta;
+          answer.pending = false;
+          renderAssistantMessages();
+        },
+        { ...task.options, history: task.history || [] }
+      );
+      // 纯文本场景不强制 JSON；若模型仍返回 JSON，就取 content 字段
+      answer.pending = false;
+      if (data.parsed && data.parsed.content) answer.text = data.parsed.content;
+      if (!answer.text.trim()) answer.text = data.raw || '（模型没有返回内容）';
+    }
   } catch (e) {
     answer.pending = false;
     answer.text = `生成失败：${e.message}`;
     toast(e.message, 'error');
   } finally {
-    assistantState.busy = false;
-    // 用户可能已切到别的标签，DOM 已被替换，这里必须判空
-    const status = $('#qaStatus');
-    if (status) status.textContent = '';
-    const sendBtn = $('#qaSend');
-    if (sendBtn) sendBtn.disabled = false;
-    renderQaMessages();
+    setAssistantBusy(false);
+    // 期间可能已切模式或关闭抽屉，DOM 被替换，统一判空
+    renderAssistantMessages();
   }
 }
 
-/* ------------------------------ 剧情修改 ------------------------------ */
-
-function chapterOptions() {
-  return (state.project.chapters || [])
-    .slice()
-    .sort((a, b) => (a.chapter || 0) - (b.chapter || 0))
-    .map((c) => `<option value="${c.id}">第 ${c.chapter} 章 · ${h(c.title)}</option>`)
-    .join('');
-}
-
-function renderReviseTab() {
-  const chapters = state.project.chapters || [];
-  const body = $('#drawerBody');
-  body.innerHTML = `
-    <div class="revise-form">
-      <div class="field">
-        <label>修改对象</label>
-        <select class="select" id="rvTarget">
-          ${chapters.length ? `<option value="chapter">章节正文</option>` : ''}
-          <option value="manual" ${chapters.length ? '' : 'selected'}>手动粘贴文本</option>
-        </select>
-      </div>
-      ${chapters.length ? `<div class="field" id="rvChapterField"><label>选择章节</label><select class="select" id="rvChapter">${chapterOptions()}</select></div>` : ''}
-      <div class="field">
-        <label>待修改原文</label>
-        <textarea class="textarea" id="rvText" rows="10" placeholder="选择章节会自动带出正文，也可以直接粘贴任意片段"></textarea>
-      </div>
-      <div class="field">
-        <label>修改要求</label>
-        <div class="ai-presets">
-          ${['加强冲突张力', '让对话更口语', '删减冗余描写', '调整节奏，前紧后松', '保持情节，只改文风']
-            .map((p) => `<button class="chip" data-rv-preset="${h(p)}">${h(p)}</button>`)
-            .join('')}
-        </div>
-        <textarea class="textarea" id="rvInstruction" rows="2" placeholder="例如：把这段改成两人正面摊牌，保留原有信息"></textarea>
-      </div>
-      <div class="qa-actions">
-        <span class="hint" id="rvStatus"></span>
-        <button class="btn btn-sm btn-primary" id="rvRun">开始修改</button>
-      </div>
-      <div class="field">
-        <label>修改结果（可继续手改）</label>
-        <textarea class="textarea" id="rvResult" rows="10" placeholder="等待生成…"></textarea>
-      </div>
-      <div class="qa-actions">
-        <span class="hint" id="rvApplyHint"></span>
-        <button class="btn btn-sm" id="rvCopy">复制结果</button>
-        <button class="btn btn-sm btn-primary" id="rvApply">写回章节</button>
-      </div>
-    </div>`;
-
-  const target = $('#rvTarget');
-  const text = $('#rvText');
-  const fillFromChapter = () => {
-    const id = $('#rvChapter') && $('#rvChapter').value;
-    const ch = (state.project.chapters || []).find((c) => c.id === id);
-    text.value = ch ? ch.content || '' : '';
-    assistantState.reviseText = text.value;
-  };
-  if (chapters.length) {
-    fillFromChapter();
-    $('#rvChapter').onchange = fillFromChapter;
-  } else {
-    text.value = assistantState.reviseText || '';
-  }
-
-  target.onchange = () => {
-    const isChapter = target.value === 'chapter';
-    const field = $('#rvChapterField');
-    if (field) field.classList.toggle('hidden', !isChapter);
-    if (isChapter) fillFromChapter();
-    else {
-      text.value = assistantState.reviseText || '';
-      text.focus();
-    }
-  };
-
-  $$('[data-rv-preset]').forEach((b) => {
-    b.onclick = () => {
-      const ta = $('#rvInstruction');
-      ta.value = ta.value.trim() ? `${ta.value.trim()}，${b.dataset.rvPreset}` : b.dataset.rvPreset;
-    };
-  });
-
-  $('#rvRun').onclick = () => runRevise();
-  $('#rvCopy').onclick = async () => {
-    const val = $('#rvResult').value;
-    if (!val.trim()) return toast('还没有结果', 'error');
-    try {
-      await navigator.clipboard.writeText(val);
-      toast('已复制到剪贴板', 'success');
-    } catch (e) {
-      toast('复制失败，请手动选中复制', 'error');
-    }
-  };
-  $('#rvApply').onclick = () => applyRevise();
-}
-
-async function runRevise() {
-  if (assistantState.busy) return toast('上一轮还在生成，请稍候', 'error');
-  const textEl = $('#rvText');
-  const instEl = $('#rvInstruction');
-  if (!textEl || !instEl) return;
-  const source = textEl.value.trim();
-  const instruction = instEl.value.trim();
-  if (!source) return toast('请先选择章节或粘贴要修改的文本', 'error');
-  if (!instruction) return toast('请填写修改要求', 'error');
-
-  assistantState.busy = true;
-  const resultEl = $('#rvResult');
-  resultEl.value = '';
-  $('#rvStatus').textContent = '修改中…';
-  $('#rvRun').disabled = true;
+async function applyAssistantRevision(msgId) {
+  const msg = currentThread().find((m) => String(m.id) === String(msgId));
+  if (!msg || !msg.revised) return toast('这条结果没有可写入的正文', 'error');
+  const ch = (state.project.chapters || []).find((c) => c.id === msg.chapterId);
+  if (!ch) return toast('章节不存在，可能已被删除', 'error');
+  if (!(await confirmDialog(`用 AI 改写结果覆盖「第 ${ch.chapter} 章 · ${ch.title}」的正文？原正文会被替换。`, '覆盖'))) return;
   try {
-    const data = await streamGenerate(
-      'plot_revise',
-      `修改要求：${instruction}\n\n原文：\n${source}`,
-      projectContext(),
-      (delta) => {
-        resultEl.value += delta;
-        resultEl.scrollTop = resultEl.scrollHeight;
-      },
-      { temperature: 0.5, maxTokens: 4000 }
-    );
-    const d = (data.parsed && data.parsed.data) || {};
-    const finalText = d.text || (data.parsed && data.parsed.content) || data.raw || '';
-    resultEl.value = finalText;
-    const hint = $('#rvApplyHint');
-    if (hint) hint.textContent = (d.notes || []).length ? `改动：${(d.notes || []).join('；')}` : '';
-  } catch (e) {
-    toast(e.message, 'error');
-  } finally {
-    assistantState.busy = false;
-    // 期间可能已切标签，DOM 被替换，统一判空
-    const status = $('#rvStatus');
-    if (status) status.textContent = '';
-    const runBtn = $('#rvRun');
-    if (runBtn) runBtn.disabled = false;
-  }
-}
-
-async function applyRevise() {
-  const target = $('#rvTarget').value;
-  const val = $('#rvResult').value;
-  if (!val.trim()) return toast('还没有可写回的结果', 'error');
-  if (target !== 'chapter') return toast('当前是手动文本，请用「复制结果」自行粘贴', 'error');
-  const id = $('#rvChapter').value;
-  const ch = (state.project.chapters || []).find((c) => c.id === id);
-  if (!ch) return toast('章节不存在，请刷新后重试', 'error');
-  if (!(await confirmDialog(`用修改结果覆盖「第 ${ch.chapter} 章 · ${ch.title}」的正文？原正文会被替换。`, '覆盖'))) return;
-  try {
-    const updated = await api(`/api/projects/${state.project.id}/chapters/${ch.id}`, 'PUT', { content: val });
+    const updated = await api(`/api/projects/${state.project.id}/chapters/${ch.id}`, 'PUT', {
+      content: msg.revised
+    });
     Object.assign(ch, updated);
     toast('已写回章节正文', 'success');
     // 写作页正在显示这一章时同步更新编辑器
@@ -365,11 +516,12 @@ const Assistant = {
   },
   open() {
     if (!state.project) return toast('先打开一部作品，再使用 AI 助手', 'error');
-    // 换作品时清空问答，避免上下文串到另一本书
+    // 换作品时清空所有线程，避免上下文串到另一本书
     if (assistantState.projectId !== state.project.id) {
       assistantState.projectId = state.project.id;
-      assistantState.messages = [];
-      assistantState.reviseText = '';
+      assistantState.threads = { qa: [], help: [], revise: [], proof: [], map: [] };
+      assistantState.chapterId = null;
+      assistantState.mapId = null;
     }
     assistantState.open = true;
     $('#aiDrawer').classList.remove('hidden');

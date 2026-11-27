@@ -43,7 +43,7 @@ novel-story-tool/
 │   ├── guide.js            # 使用教程页：快速上手、示例模板一键创建、AI 与数据说明
 │   ├── templates/
 │   │   └── xiuxian.js      # 「诸国之上」修仙设定模板数据（1400+ 条世界观），挂到 window.GUIDE_TEMPLATE_XIUXIAN
-│   ├── assistant.js        # AI 助手抽屉：剧情问答（流式）与剧情修改（可写回章节）
+│   ├── assistant.js        # AI 助手抽屉：剧情问答 / 使用说明 / 改正文 / 查错别字 / 分析地图（多模式聊天）
 │   └── app.js              # 前端通用框架：项目、角色、关系、AI 面板、大纲辅助函数
 ├── data/                   # 运行时作品数据（git 忽略）
 ├── works/                  # 章节与大纲的 Markdown 导出（需提交仓库，不忽略）
@@ -186,9 +186,9 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 `cp_design`、`relation_advice`、`love_triangle`、
 `chapter_expand`、`chapter_continue`、`chapter_polish`、`trope_generate`、`foreshadow`、
 `fragment_sort`、`consistency_check`、`outline_polish`、`timeline_continue`、
-`plot_qa`、`plot_revise`、`map_analyze`。
+`plot_qa`、`app_help`、`proofread`、`plot_revise`、`map_analyze`。
 
-`plot_qa` 是**纯文本场景**，不套 JSON 约束（前端传 `options.plainText: true`，后端 `buildSystemPrompt` 会跳过 schema 追加）；其余场景一律输出 JSON。
+`plot_qa`、`app_help`、`proofread` 是**纯文本场景**，不套 JSON 约束（前端传 `options.plainText: true`，后端 `buildSystemPrompt` 会跳过 schema 追加）；其余场景一律输出 JSON。
 
 `map_analyze` 支持图像输入：前端把底图缩到 1024px 后以 dataURL 放进 `options.images`，后端按 OpenAI 多模态格式组装 `messages[].content`。模型不支持图像时前端会自动退回纯文字分析并提示用户。
 
@@ -232,7 +232,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - **写作按分卷组织**：章节必须通过 `volumeId` 归属分卷（可为空 = 未分卷）；新增章节一律走章节接口并带 `volumeId`，禁止在章节对象里写死卷名字符串。
 - **AI 改写正文必须走统一入口**：续写 / 扩写 / 润色分别用 `chapter_continue`、`chapter_expand`、`chapter_polish` 场景，结果统一经 `applyEditorContent()` 写回并立即保存，禁止绕过编辑器直接改 `project.json`。
 - **地图坐标只用百分比**：新增区域/据点一律存 0-100 的相对坐标，禁止存像素；底图文件由后端管理，前端只通过 `/maps/:mid/image` 读取。
-- **AI 助手是抽屉不是视图**：`assistant.js` 管理 `#aiDrawer`，问答与修改共用 `assistantState`；异步回调结束前 DOM 可能已被切标签替换，所有 `finally` 里的 DOM 操作必须判空。
+- **AI 助手是抽屉不是视图**：`assistant.js` 管理 `#aiDrawer`，五种能力（剧情问答、使用说明、改正文、查错别字、分析地图）共用 `assistantState`，每种能力独立线程 `threads[mode]`，避免校对/改写的长文污染剧情问答上下文；异步回调结束前 DOM 可能已被切标签或关闭，所有 `finally` 里的 DOM 操作必须判空。
+- **多轮历史只带最近几轮**：剧情问答与使用说明把最近 6 条消息经 `options.history` 传给后端（`lib/ai.js` 的 `buildRequest` 会截到最后 8 条、单条 4000 字），禁止把整章正文反复塞进历史。
 - **同一时刻只允许一个 AI 生成**：`assistantState.busy` 为真时再次触发要给出中文提示，不能静默返回。
 - **主题必须走变量**：颜色一律使用 `style.css` 的 CSS 变量；夜间覆盖只写在 `public/theme.css` 的 `html[data-theme="dark"]` 里，禁止在组件样式中硬编码只在浅色下成立的颜色。
 - **works 导出必须幂等**：写文件统一走 `writeIfChanged()` 比较内容；章节文件名按「章节号 + 标题」生成，删除/改名章节或作品时要同步清理旧文件。
@@ -322,6 +323,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-27 | 1.7.0 | 新增世界观批量接口；教程一键创建改为分批导入上千条设定；世界观页改为分页渲染（120/页）；`outline.md` 描述截断到 120 字 | `server.js`、`public/guide.js`、`public/views.js`、`public/views.css`、`lib/store.js` |
 | 2026-11-27 | 1.7.1 | 人物关系图对齐导图交互：滚轮缩放、拖拽平移、点击连线直接打开编辑、列表增加编辑按钮；关系表单改为手动输入角色姓名，姓名不存在时保存失败并提示 | `public/app.js`、`README.md` |
 | 2026-11-27 | 1.8.0 | 角色档案新增「人物小传」：独立编辑模式（左选角色 + 右长文编辑器，1 秒防抖自动保存），卡片显示小传预览与入口；角色详情、关系图、写作侧栏出场角色均可查看小传 | `public/app.js`、`public/views.js`、`public/style.css`、`public/views.css`、`server.js` |
+| 2026-11-27 | 1.9.0 | AI 助手升级为多模式聊天：剧情问答 / 使用说明 / 改正文 / 查错别字 / 分析地图，各模式独立线程；新增 `app_help`、`proofread` 场景；`options.history` 支持多轮对话；改正文改为对话式并保留「写回章节」确认；地图模式只列有底图的地图 | `public/assistant.js`、`public/views.css`、`public/index.html`、`public/app.js`、`lib/ai.js`、`config/prompts.json` |
 
 ---
 
@@ -370,6 +372,10 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] 新增/编辑关系时手动输入角色姓名，姓名不存在会提示失败且不写入数据
 - [ ] 角色页「人物小传」可选中角色写长文，输入后 1 秒自动保存，返回列表后卡片显示小传预览
 - [ ] 角色详情（含关系图节点、写作侧栏出场角色入口）能查看小传，并可跳转「写小传」
+- [ ] AI 助手五个模式可切换，各自保留独立对话；剧情问答/使用说明可接上一轮继续追问
+- [ ] 「改正文」返回结果后必须点「写回章节」并二次确认才覆盖原稿，取消后正文不变
+- [ ] 「查错别字」能按所选章节或输入框文本返回逐条校对清单
+- [ ] 「分析地图」只列出已上传底图的地图；无底图时给出明确引导而不是让用户选中空地图
 
 ---
 
