@@ -528,7 +528,7 @@ app.delete('/api/projects/:id/chapters/:chid', (req, res) => {
  * 世界观条目接口
  * ==================================================================== */
 
-const WORLD_CATEGORIES = ['地理', '势力', '历史', '规则', '物品', '其他'];
+const WORLD_CATEGORIES = ['地理', '势力', '历史', '规则', '战力', '物品', '其他'];
 
 function normalizeWorldEntry(raw) {
   const body = raw || {};

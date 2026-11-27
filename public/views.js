@@ -905,9 +905,11 @@ function renderLegacyMindmap() {
  * 三、世界观条目
  * ============================================================ */
 
-const WORLD_CATEGORIES = ['地理', '势力', '历史', '规则', '物品', '其他'];
+const WORLD_CATEGORIES = ['地理', '势力', '历史', '规则', '战力', '物品', '其他'];
 let worldFilter = '全部';
 let worldKeyword = '';
+// 标签筛选：丹药 / 法宝 / 功法 / 妖兽 / 植物 / 战力 等
+let worldTag = '';
 // 世界观三种展示方式：卡片 / 层级树（势力上下级）/ 按标签分组
 let worldMode = 'tree';
 // 层级树里折叠的条目，只记当前会话，避免几百个节点一次性全展开
@@ -961,6 +963,7 @@ function renderWorld() {
             (n) => `<option value="${n}" ${worldPageSize === n ? 'selected' : ''}>每页 ${n} 条</option>`
           ).join('')}
         </select>
+        <select class="select world-tag-filter" id="worldTag" title="按标签筛选"></select>
         <input class="input world-search" id="worldSearch" placeholder="搜索名称 / 描述 / 标签" value="${h(worldKeyword)}" />
       </div>
     </div>
@@ -985,8 +988,10 @@ function renderWorld() {
   $$('#worldFilter .chip').forEach((btn) => {
     btn.onclick = () => {
       worldFilter = btn.dataset.cat;
+      worldTag = '';
       worldPage = 1;
       $$('#worldFilter .chip').forEach((b) => b.classList.toggle('active', b.dataset.cat === worldFilter));
+      renderWorldTagFilter();
       renderWorldGrid();
     };
   });
@@ -995,6 +1000,12 @@ function renderWorld() {
     worldPage = 1;
     renderWorldGrid();
   });
+  renderWorldTagFilter();
+  $('#worldTag').onchange = (e) => {
+    worldTag = e.target.value;
+    worldPage = 1;
+    renderWorldGrid();
+  };
   $('#worldPageSize').onchange = (e) => {
     worldPageSize = Number(e.target.value) || 20;
     worldPage = 1;
@@ -1014,14 +1025,39 @@ function renderWorld() {
   });
 }
 
+/** 标签筛选下拉：按使用次数排序，排除层级标签这类系统标签 */
+function renderWorldTagFilter() {
+  const sel = $('#worldTag');
+  if (!sel) return;
+  const counts = new Map();
+  (state.project.world || []).forEach((e) => {
+    (e.tags || []).forEach((t) => {
+      const tag = String(t).trim();
+      if (!tag || /^层级\d+$/.test(tag) || tag === '角色势力细则') return;
+      counts.set(tag, (counts.get(tag) || 0) + 1);
+    });
+  });
+  if (worldTag && !counts.has(worldTag)) worldTag = '';
+  const options = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 60);
+  sel.innerHTML =
+    `<option value="">全部标签</option>` +
+    options
+      .map(
+        ([t, n]) =>
+          `<option value="${h(t)}" ${worldTag === t ? 'selected' : ''}>${h(t)}（${n}）</option>`
+      )
+      .join('');
+}
+
 function renderWorldGrid() {
   const grid = $('#worldGrid');
   if (!grid) return;
   const entries = (state.project.world || []).filter((e) => {
     const catOk = worldFilter === '全部' || e.category === worldFilter;
+    const tagOk = !worldTag || (e.tags || []).includes(worldTag);
     const kw = worldKeyword.toLowerCase();
     const text = `${e.name || ''}${e.description || ''}${(e.tags || []).join('')}`.toLowerCase();
-    return catOk && (!kw || text.includes(kw));
+    return catOk && tagOk && (!kw || text.includes(kw));
   });
 
   const total = entries.length;
@@ -1123,10 +1159,11 @@ function renderWorldTree(box) {
   ensureWorldExpanded();
   const idx = worldTreeIndex();
   const keyword = worldKeyword.trim().toLowerCase();
-  const hasFilter = worldFilter !== '全部' || Boolean(keyword);
+  const hasFilter = worldFilter !== '全部' || Boolean(keyword) || Boolean(worldTag);
   const matches = (e) => {
     const catOk = worldFilter === '全部' || e.category === worldFilter;
     if (!catOk) return false;
+    if (worldTag && !(e.tags || []).includes(worldTag)) return false;
     if (!keyword) return true;
     const text = `${e.name || ''}${e.description || ''}${(e.tags || []).join('')}`.toLowerCase();
     return text.includes(keyword);
