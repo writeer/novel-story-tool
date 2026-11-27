@@ -384,6 +384,63 @@
   overflow: hidden;
 }
 .world-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.world-toolbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.world-view-toggle { display: flex; gap: 4px; }
+
+/* 世界观大纲模式：按标签分组 */
+.world-outline { display: flex; flex-direction: column; gap: 16px; }
+.world-outline-index {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.world-outline-index .chip em { font-style: normal; color: var(--text-3); font-size: 11px; margin-left: 2px; }
+.world-outline-group {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+}
+.world-outline-title { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.world-outline-title h3 { font-size: 14px; margin: 0; }
+.world-outline-list { display: flex; flex-direction: column; gap: 2px; }
+.world-outline-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.world-outline-item:hover { background: var(--panel-soft); }
+.world-outline-item .wo-name {
+  font-weight: 500;
+  flex: none;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.world-outline-item .wo-desc {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.world-outline-item .wo-ops { display: flex; gap: 2px; flex: none; opacity: 0; }
+.world-outline-item:hover .wo-ops { opacity: 1; }
+
+/* AI 识图结果：分区标题与「同步世界观」开关 */
+.map-ai-title { font-size: 13px; margin: 14px 0 6px; }
+.map-ai-sync { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }
 
 /* ============================================================
  * 四、角色详情
@@ -543,7 +600,9 @@
   .editor-area { padding: 18px 20px; }
   .editor-toolbar { gap: 6px; }
   .world-toolbar { flex-direction: column; align-items: stretch; }
+  .world-toolbar-right { justify-content: space-between; }
   .world-search { max-width: none; }
+  .world-outline-item .wo-desc { display: none; }
   .reading-article { padding: 28px 20px; }
   .reading-bar { flex-wrap: wrap; }
   .mindmap-wrap { height: 70vh; }
@@ -701,7 +760,13 @@
   border-radius: 5px;
 }
 .map-marker-item .dot { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.map-marker-item .mk-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-marker-item .mk-ops { display: flex; gap: 2px; opacity: 0; transition: opacity .15s; flex: none; }
+.map-marker-item:hover .mk-ops { opacity: 1; }
 .map-marker-item:hover { background: var(--panel-soft); }
+/* 据点可拖动：光标提示可移动 */
+.map-pin { cursor: grab; }
+.map-pin:active { cursor: grabbing; }
 
 .map-analysis {
   font-size: 12px;

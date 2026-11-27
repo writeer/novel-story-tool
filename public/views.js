@@ -908,6 +908,8 @@ function renderLegacyMindmap() {
 const WORLD_CATEGORIES = ['地理', '势力', '历史', '规则', '物品', '其他'];
 let worldFilter = '全部';
 let worldKeyword = '';
+// 世界观两种展示方式：卡片网格 / 按标签分组的大纲
+let worldMode = 'card';
 // 设定条目可能上千条，分页渲染
 const WORLD_PAGE_SIZE = 120;
 let worldShown = WORLD_PAGE_SIZE;
@@ -936,10 +938,16 @@ function renderWorld() {
           )
           .join('')}
       </div>
-      <input class="input world-search" id="worldSearch" placeholder="搜索名称 / 描述 / 标签" value="${h(worldKeyword)}" />
+      <div class="world-toolbar-right">
+        <div class="world-view-toggle" id="worldViewToggle">
+          <button class="chip ${worldMode === 'card' ? 'active' : ''}" data-wmode="card">卡片</button>
+          <button class="chip ${worldMode === 'outline' ? 'active' : ''}" data-wmode="outline">大纲</button>
+        </div>
+        <input class="input world-search" id="worldSearch" placeholder="搜索名称 / 描述 / 标签" value="${h(worldKeyword)}" />
+      </div>
     </div>
 
-    <div class="world-grid" id="worldGrid"></div>`;
+    <div class="${worldMode === 'card' ? 'world-grid' : 'world-outline'}" id="worldGrid"></div>`;
 
   renderWorldGrid();
 
@@ -957,6 +965,13 @@ function renderWorld() {
     worldShown = WORLD_PAGE_SIZE;
     renderWorldGrid();
   });
+  $$('#worldViewToggle .chip').forEach((btn) => {
+    btn.onclick = () => {
+      worldMode = btn.dataset.wmode;
+      worldShown = WORLD_PAGE_SIZE;
+      renderWorld();
+    };
+  });
 }
 
 function renderWorldGrid() {
@@ -973,6 +988,12 @@ function renderWorldGrid() {
     grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${
       (state.project.world || []).length ? '没有符合条件的条目' : '还没有世界观条目，点击「新增条目」开始搭建世界'
     }</div>`;
+    return;
+  }
+
+  // 大纲模式：按标签分组，方便在大批量设定里按主题查找
+  if (worldMode === 'outline') {
+    renderWorldOutline(grid, entries);
     return;
   }
 
@@ -1013,10 +1034,15 @@ function renderWorldGrid() {
     };
   }
 
-  $$('[data-world-edit]', grid).forEach((b) => {
+  bindWorldCardActions(grid);
+}
+
+/** 卡片与大纲模式共用的编辑 / 删除绑定 */
+function bindWorldCardActions(root) {
+  $$('[data-world-edit]', root).forEach((b) => {
     b.onclick = () => openWorldForm(state.project.world.find((w) => w.id === b.dataset.worldEdit));
   });
-  $$('[data-world-del]', grid).forEach((b) => {
+  $$('[data-world-del]', root).forEach((b) => {
     b.onclick = async () => {
       const entry = state.project.world.find((w) => w.id === b.dataset.worldDel);
       if (!entry) return;
@@ -1031,6 +1057,79 @@ function renderWorldGrid() {
       }
     };
   });
+}
+
+/**
+ * 大纲模式：一个标签一组，多标签条目会出现在每个相关分组里；
+ * 顶部标签索引可以直接跳到对应分组。
+ */
+function renderWorldOutline(box, entries) {
+  const groups = new Map();
+  entries.forEach((e) => {
+    const tags = (e.tags || []).map((t) => String(t).trim()).filter(Boolean);
+    const keys = tags.length ? [...new Set(tags)] : ['未分组'];
+    keys.forEach((t) => {
+      if (!groups.has(t)) groups.set(t, []);
+      groups.get(t).push(e);
+    });
+  });
+  const ordered = [...groups.entries()].sort(
+    (a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0], 'zh')
+  );
+
+  box.innerHTML = `
+    <div class="world-outline-index">
+      ${ordered
+        .map(
+          ([tag, list], i) =>
+            `<button class="chip" data-tag-goto="${i}">${h(tag)} <em>${list.length}</em></button>`
+        )
+        .join('')}
+    </div>
+    ${ordered
+      .map(
+        ([tag, list], i) => `
+      <section class="world-outline-group" id="worldTagGroup${i}">
+        <div class="world-outline-title">
+          <h3>${h(tag)}</h3>
+          <span class="hint">${list.length} 条</span>
+        </div>
+        <div class="world-outline-list">
+          ${list
+            .slice()
+            .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh'))
+            .map(
+              (e) => `
+            <div class="world-outline-item" data-world-open="${e.id}">
+              <span class="world-cat">${h(e.category || '其他')}</span>
+              <span class="wo-name">${h(e.name)}</span>
+              <span class="wo-desc">${h(truncate(e.description || '暂无描述', 90))}</span>
+              <span class="wo-ops">
+                <button class="btn btn-sm btn-ghost" data-world-edit="${e.id}">编辑</button>
+                <button class="btn btn-sm btn-ghost" data-world-del="${e.id}">删除</button>
+              </span>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </section>`
+      )
+      .join('')}`;
+
+  $$('[data-tag-goto]', box).forEach((b) => {
+    b.onclick = () => {
+      const target = $(`#worldTagGroup${b.dataset.tagGoto}`);
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  });
+  $$('[data-world-open]', box).forEach((row) => {
+    row.onclick = (e) => {
+      if (e.target.closest('[data-world-edit]') || e.target.closest('[data-world-del]')) return;
+      const entry = state.project.world.find((w) => w.id === row.dataset.worldOpen);
+      if (entry) openWorldForm(entry);
+    };
+  });
+  bindWorldCardActions(box);
 }
 
 function openWorldForm(entry) {
@@ -1760,9 +1859,13 @@ function renderMap() {
                 ? map.markers
                     .map((m) => {
                       const f = mapFaction(map, m.factionId);
-                      return `<div class="map-marker-item" data-marker="${m.id}">
+                      return `<div class="map-marker-item" data-marker="${m.id}" title="点击编辑；地图上的标记可直接拖动">
                         <span class="dot" style="background:${h((f && f.color) || '#94a3b8')}"></span>
-                        <span>${h(m.name)}</span>
+                        <span class="mk-name">${h(m.name)}</span>
+                        <span class="mk-ops">
+                          <button class="volume-act" data-marker-edit="${m.id}">设置</button>
+                          <button class="volume-act" data-marker-del="${m.id}">删除</button>
+                        </span>
                       </div>`;
                     })
                     .join('')
@@ -1871,13 +1974,85 @@ function bindMapEvents(map) {
     }
   };
 
+  // 据点列表：点击行或「设置」进入编辑，「删除」直接移除
+  $$('.map-marker-item').forEach((el) => {
+    el.onclick = (e) => {
+      if (e.target.closest('[data-marker-edit]') || e.target.closest('[data-marker-del]')) return;
+      const m = (map.markers || []).find((x) => x.id === el.dataset.marker);
+      if (m) openMarkerForm(map, m);
+    };
+  });
+  $$('[data-marker-edit]').forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const m = (map.markers || []).find((x) => x.id === b.dataset.markerEdit);
+      if (m) openMarkerForm(map, m);
+    };
+  });
+  $$('[data-marker-del]').forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      const m = (map.markers || []).find((x) => x.id === b.dataset.markerDel);
+      if (!m) return;
+      if (!(await confirmDialog(`删除据点「${m.name}」？`, '删除'))) return;
+      try {
+        await saveMap(map, { markers: (map.markers || []).filter((x) => x.id !== m.id) });
+        renderMap();
+        toast('据点已删除', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    };
+  });
+
   $$('.map-pin').forEach((pin) => {
+    let dragged = false;
+    // 拖动移动：只更新本地坐标与元素位置，松手才写盘，避免移动过程中频繁请求
+    pin.onmousedown = (e) => {
+      if (e.button !== 0) return;
+      const m = (map.markers || []).find((x) => x.id === pin.dataset.marker);
+      if (!m) return;
+      e.preventDefault();
+      dragged = false;
+      const sx = e.clientX;
+      const sy = e.clientY;
+      const move = (ev) => {
+        if (!dragged && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4) return;
+        dragged = true;
+        const pos = canvasPercent(ev, canvas);
+        if (!pos) return;
+        m.x = Number(pos.x.toFixed(2));
+        m.y = Number(pos.y.toFixed(2));
+        pin.style.left = `${m.x}%`;
+        pin.style.top = `${m.y}%`;
+      };
+      const up = async () => {
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('mouseup', up);
+        if (!dragged) return;
+        // click 会在 mouseup 之后同步触发，先把标记留给 click 吞掉，再异步复位
+        setTimeout(() => {
+          dragged = false;
+        }, 0);
+        try {
+          await saveMap(map, { markers: map.markers });
+          toast('据点位置已更新', 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      };
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
+    };
     pin.onclick = (e) => {
       e.stopPropagation();
-      if (mapState.mode === 'select') {
-        const m = (map.markers || []).find((x) => x.id === pin.dataset.marker);
-        if (m) openMarkerForm(map, m);
+      // 拖动结束后浏览器仍会补发一次 click，这里吞掉，避免误开编辑框
+      if (dragged) {
+        dragged = false;
+        return;
       }
+      const m = (map.markers || []).find((x) => x.id === pin.dataset.marker);
+      if (m) openMarkerForm(map, m);
     };
   });
 
@@ -1978,6 +2153,8 @@ function pickMapImage(map) {
         if (idx >= 0) state.project.maps[idx] = updated;
         renderMap();
         toast('底图已上传', 'success');
+        // 上传后自动识图；结果只弹窗展示，勾选确认后才写入地图与世界观
+        if (state.aiConfig && state.aiConfig.ready) analyzeMapWithAI(updated, { auto: true });
       } catch (e) {
         toast(e.message, 'error');
       }
@@ -2070,6 +2247,7 @@ function openMarkerForm(map, marker, pos) {
 
   if (editing) {
     $('#mkDel', root).onclick = async () => {
+      if (!(await confirmDialog(`删除据点「${marker.name}」？`, '删除'))) return;
       try {
         const markers = (map.markers || []).filter((x) => x.id !== marker.id);
         await saveMap(map, { markers });
@@ -2182,26 +2360,30 @@ async function mapImageDataUrl(map, maxSize = 1024) {
   return canvas.toDataURL('image/jpeg', 0.82);
 }
 
-async function analyzeMapWithAI(map) {
+async function analyzeMapWithAI(map, options = {}) {
   if (!map.image) return toast('请先上传地图底图', 'error');
-  const input = await new Promise((resolve) => {
-    const { root, close } = openModal({
-      title: 'AI 识图分析势力',
-      body: `
+  let input = '';
+  // 上传后自动分析不弹输入框，直接用默认要求；手动按钮仍让用户补充说明
+  if (!options.auto) {
+    input = await new Promise((resolve) => {
+      const { root, close } = openModal({
+        title: 'AI 识图分析势力',
+        body: `
         <div class="field"><label>分析要求（可留空）</label>
           <textarea class="textarea" id="maInput" style="min-height:80px" placeholder="例如：按山脉与河流划分三大势力的边界，并指出冲突最激烈的位置"></textarea>
         </div>
         <p class="hint">会把你上传的底图与当前势力、区域、据点一起交给模型；模型不支持图像时会退化为按文字设定分析。</p>`,
-      footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="maRun">开始分析</button>`
+        footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="maRun">开始分析</button>`
+      });
+      $('#maRun', root).onclick = () => {
+        const v = $('#maInput', root).value.trim();
+        close();
+        resolve(v);
+      };
     });
-    $('#maRun', root).onclick = () => {
-      const v = $('#maInput', root).value.trim();
-      close();
-      resolve(v);
-    };
-  });
+  }
 
-  toast('正在读取底图并分析…');
+  toast(options.auto ? '正在识别底图上的区域与势力…' : '正在读取底图并分析…');
   let imageDataUrl = '';
   try {
     imageDataUrl = await mapImageDataUrl(map);
@@ -2229,7 +2411,7 @@ async function analyzeMapWithAI(map) {
   try {
     const payload = {
       scene: 'map_analyze',
-      input: input || '请分析这张地图的地理格局，给出势力分配建议。',
+      input: input || '请识图分析这张地图，给出势力、区域与据点的位置建议。',
       context,
       options: { images: [imageDataUrl], maxTokens: 2000 }
     };
@@ -2253,22 +2435,66 @@ async function analyzeMapWithAI(map) {
   }
 }
 
+/** AI 返回的坐标统一按 0-100 百分比处理，超界直接夹紧 */
+function aiPercent(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : null;
+}
+
+/** 区域：x/y 必需，w/h 缺省时给一个可编辑的默认大小 */
+function aiRect(item) {
+  const x = aiPercent(item.x);
+  const y = aiPercent(item.y);
+  if (x === null || y === null) return null;
+  let w = aiPercent(item.w);
+  let h = aiPercent(item.h);
+  w = Math.min(w === null ? 14 : w, 100 - x);
+  h = Math.min(h === null ? 12 : h, 100 - y);
+  if (w < 2 || h < 2) return null;
+  return {
+    x: Number(x.toFixed(2)),
+    y: Number(y.toFixed(2)),
+    w: Number(w.toFixed(2)),
+    h: Number(h.toFixed(2))
+  };
+}
+
+/** 据点：只需要一个点 */
+function aiPoint(item) {
+  const x = aiPercent(item.x);
+  const y = aiPercent(item.y);
+  if (x === null || y === null) return null;
+  return { x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) };
+}
+
 function showMapAnalysis(map, data) {
   const parsed = data.parsed || {};
   const d = parsed.data || {};
-  const suggestions = Array.isArray(d.factions) ? d.factions : [];
+  const factions = Array.isArray(d.factions) ? d.factions.filter((f) => f && f.name) : [];
+  const regions = Array.isArray(d.regions) ? d.regions.filter((r) => r && r.name && aiRect(r)) : [];
+  const markers = Array.isArray(d.markers) ? d.markers.filter((m) => m && m.name && aiPoint(m)) : [];
   const conflicts = Array.isArray(d.conflicts) ? d.conflicts : [];
+
+  const coordText = (item) => {
+    const r = aiRect(item);
+    return r ? `x ${r.x}% · y ${r.y}% · 宽 ${r.w}% · 高 ${r.h}%` : '';
+  };
+  const pointText = (item) => {
+    const p = aiPoint(item);
+    return p ? `x ${p.x}% · y ${p.y}%` : '';
+  };
+
   const { root, close } = openModal({
-    title: 'AI 势力分析结果',
+    title: 'AI 识图结果（勾选后应用）',
     wide: true,
     body: `
       ${data.parseError ? `<p class="hint" style="color:#dc2626">${h(data.parseError)}</p>` : ''}
       <div class="ai-result-text">${h(parsed.content || data.raw || '（无内容）')}</div>
       ${
-        suggestions.length
-          ? `<h4 style="font-size:13px;margin:14px 0 6px">建议新增 / 调整的势力（勾选后应用）</h4>
+        factions.length
+          ? `<h4 class="map-ai-title">势力（${factions.length}）</h4>
              <div class="list-check" id="maFactions">
-               ${suggestions
+               ${factions
                  .map(
                    (f, i) => `<label class="check-item">
                      <input type="checkbox" data-fac="${i}" checked />
@@ -2279,47 +2505,176 @@ function showMapAnalysis(map, data) {
                  )
                  .join('')}
              </div>`
-          : '<p class="hint">模型没有给出结构化的势力建议，可手动添加势力。</p>'
+          : '<p class="hint">模型没有给出可用的势力建议。</p>'
+      }
+      ${
+        regions.length
+          ? `<h4 class="map-ai-title">区域（${regions.length}，会画在地图上）</h4>
+             <div class="list-check" id="maRegions">
+               ${regions
+                 .map(
+                   (r, i) => `<label class="check-item">
+                     <input type="checkbox" data-region="${i}" checked />
+                     <span class="t">${h(r.name)}</span>
+                     <span class="s">${h(r.faction || '未归属')} · ${h(coordText(r))}${r.reason ? ' · ' + h(r.reason) : ''}</span>
+                   </label>`
+                 )
+                 .join('')}
+             </div>`
+          : '<p class="hint">模型没有返回区域坐标，可手动框选区域。</p>'
+      }
+      ${
+        markers.length
+          ? `<h4 class="map-ai-title">据点（${markers.length}）</h4>
+             <div class="list-check" id="maMarkers">
+               ${markers
+                 .map(
+                   (m, i) => `<label class="check-item">
+                     <input type="checkbox" data-marker-ai="${i}" checked />
+                     <span class="t">${h(m.name)}</span>
+                     <span class="s">${h(m.faction || '未归属')} · ${h(pointText(m))}${m.reason ? ' · ' + h(m.reason) : ''}</span>
+                   </label>`
+                 )
+                 .join('')}
+             </div>`
+          : '<p class="hint">模型没有返回据点坐标，可手动添加据点。</p>'
       }
       ${
         conflicts.length
-          ? `<h4 style="font-size:13px;margin:14px 0 6px">冲突点</h4>
+          ? `<h4 class="map-ai-title">冲突点</h4>
              <ul class="ai-conflicts">${conflicts
                .map((c) => `<li>${h((c.between || []).join(' × '))}：${h(c.reason || '')}</li>`)
                .join('')}</ul>`
           : ''
-      }`,
+      }
+      <label class="check-item map-ai-sync">
+        <input type="checkbox" id="maSyncWorld" checked />
+        <span class="t">同步到世界观</span>
+        <span class="s">为勾选的势力 / 区域 / 据点生成条目（重名跳过）</span>
+      </label>`,
     footer: `<button class="btn" data-close>关闭</button>
-      <button class="btn btn-primary" id="maApply">${suggestions.length ? '应用勾选的势力' : '仅保存分析结论'}</button>`
+      <button class="btn btn-primary" id="maApply">应用勾选结果</button>`
   });
 
   $('#maApply', root).onclick = async () => {
-    const picked = $$('#maFactions input[type=checkbox]:checked', root).map((el) => suggestions[Number(el.dataset.fac)]);
+    const pickedFactions = $$('#maFactions input:checked', root).map((el) => factions[Number(el.dataset.fac)]).filter(Boolean);
+    const pickedRegions = $$('#maRegions input:checked', root).map((el) => regions[Number(el.dataset.region)]).filter(Boolean);
+    const pickedMarkers = $$('#maMarkers input:checked', root).map((el) => markers[Number(el.dataset.markerAi)]).filter(Boolean);
+    const syncWorld = $('#maSyncWorld', root).checked;
     try {
-      const factions = [...(map.factions || [])];
-      picked.forEach((f, i) => {
-        if (!f || !f.name) return;
-        const exist = factions.find((x) => x.name === f.name);
+      // 先合并势力，区域与据点再按名称映射到势力 ID
+      const factionsArr = [...(map.factions || [])];
+      const idByName = new Map(factionsArr.map((f) => [f.name, f.id]));
+      pickedFactions.forEach((f, i) => {
+        const exist = factionsArr.find((x) => x.name === f.name);
         if (exist) {
           if (f.color) exist.color = f.color;
           return;
         }
-        factions.push({
-          id: `fac-${Date.now().toString(36)}-${i}`,
+        const id = `fac-${Date.now().toString(36)}-${i}`;
+        factionsArr.push({
+          id,
           name: f.name,
-          color: f.color || MAP_FACTION_COLORS[factions.length % MAP_FACTION_COLORS.length],
+          color: f.color || MAP_FACTION_COLORS[factionsArr.length % MAP_FACTION_COLORS.length],
           note: f.reason || f.area || ''
         });
+        idByName.set(f.name, id);
       });
+
+      const regionsArr = [...(map.regions || [])];
+      pickedRegions.forEach((r, i) => {
+        const rect = aiRect(r);
+        if (!rect) return;
+        const factionId = idByName.get(r.faction) || null;
+        const exist = regionsArr.find((x) => x.name === r.name);
+        if (exist) Object.assign(exist, { factionId, ...rect });
+        else regionsArr.push({ id: `rg-ai-${Date.now().toString(36)}-${i}`, name: r.name, factionId, ...rect });
+      });
+
+      const markersArr = [...(map.markers || [])];
+      pickedMarkers.forEach((m, i) => {
+        const p = aiPoint(m);
+        if (!p) return;
+        const factionId = idByName.get(m.faction) || null;
+        const exist = markersArr.find((x) => x.name === m.name);
+        if (exist) Object.assign(exist, { factionId, ...p });
+        else markersArr.push({ id: `mk-ai-${Date.now().toString(36)}-${i}`, name: m.name, factionId, note: m.reason || '', ...p });
+      });
+
       await saveMap(map, {
-        factions,
+        factions: factionsArr,
+        regions: regionsArr,
+        markers: markersArr,
         analysis: (parsed.content || data.raw || '').slice(0, 20000)
       });
+
+      let worldCount = 0;
+      if (syncWorld) {
+        worldCount = await syncMapAnalysisToWorld(map, {
+          factions: pickedFactions,
+          regions: pickedRegions,
+          markers: pickedMarkers
+        });
+      }
+
       close();
       renderMap();
-      toast(picked.length ? `已应用 ${picked.length} 个势力建议` : '分析结论已保存', 'success');
+      const summary = `已应用：势力 ${pickedFactions.length}、区域 ${pickedRegions.length}、据点 ${pickedMarkers.length}`;
+      toast(worldCount ? `${summary}；同步世界观 ${worldCount} 条` : summary, 'success');
     } catch (e) {
       toast(e.message, 'error');
     }
   };
+}
+
+/** 把识图结果写成世界观条目：势力归「势力」，区域/据点归「地理」，重名跳过 */
+async function syncMapAnalysisToWorld(map, picked) {
+  const existing = new Set((state.project.world || []).map((w) => w.name));
+  const baseTags = ['地图', 'AI识图', map.name].filter(Boolean);
+  const entries = [];
+  const push = (name, category, description, tags) => {
+    if (!name || existing.has(name)) return;
+    existing.add(name);
+    entries.push({ name, category, description, tags });
+  };
+
+  (picked.factions || []).forEach((f) => {
+    const desc = [f.area ? `区域：${f.area}` : '', f.reason || `来自地图「${map.name}」的识图结果`]
+      .filter(Boolean)
+      .join('；');
+    push(f.name, '势力', desc, baseTags.concat('势力'));
+  });
+  (picked.regions || []).forEach((r) => {
+    const rect = aiRect(r);
+    const desc = [
+      r.faction ? `所属势力：${r.faction}` : '未归属势力',
+      rect ? `位置约在 x ${rect.x}% / y ${rect.y}%，宽 ${rect.w}%、高 ${rect.h}%` : '',
+      r.reason || ''
+    ]
+      .filter(Boolean)
+      .join('；');
+    push(r.name, '地理', desc, baseTags.concat('区域'));
+  });
+  (picked.markers || []).forEach((m) => {
+    const p = aiPoint(m);
+    const desc = [
+      m.faction ? `所属势力：${m.faction}` : '未归属势力',
+      p ? `坐标约 x ${p.x}% / y ${p.y}%` : '',
+      m.reason || ''
+    ]
+      .filter(Boolean)
+      .join('；');
+    push(m.name, '地理', desc, baseTags.concat('据点'));
+  });
+
+  if (!entries.length) return 0;
+  // 世界观可能已有上千条，分批写入，避免单次请求过大
+  for (let i = 0; i < entries.length; i += 300) {
+    await api(`/api/projects/${state.project.id}/world/batch`, 'POST', {
+      entries: entries.slice(i, i + 300)
+    });
+  }
+  const fresh = await api(`/api/projects/${state.project.id}`);
+  if (fresh && Array.isArray(fresh.world)) state.project.world = fresh.world;
+  return entries.length;
 }
