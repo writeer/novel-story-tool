@@ -324,6 +324,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-27 | 1.7.1 | 人物关系图对齐导图交互：滚轮缩放、拖拽平移、点击连线直接打开编辑、列表增加编辑按钮；关系表单改为手动输入角色姓名，姓名不存在时保存失败并提示 | `public/app.js`、`README.md` |
 | 2026-11-27 | 1.8.0 | 角色档案新增「人物小传」：独立编辑模式（左选角色 + 右长文编辑器，1 秒防抖自动保存），卡片显示小传预览与入口；角色详情、关系图、写作侧栏出场角色均可查看小传 | `public/app.js`、`public/views.js`、`public/style.css`、`public/views.css`、`server.js` |
 | 2026-11-27 | 1.9.0 | AI 助手升级为多模式聊天：剧情问答 / 使用说明 / 改正文 / 查错别字 / 分析地图，各模式独立线程；新增 `app_help`、`proofread` 场景；`options.history` 支持多轮对话；改正文改为对话式并保留「写回章节」确认；地图模式只列有底图的地图 | `public/assistant.js`、`public/views.css`、`public/index.html`、`public/app.js`、`lib/ai.js`、`config/prompts.json` |
+| 2026-11-27 | 1.9.1 | 示例模板「雨停之前」替换为「生死簿上无名之人」：地府 / 神道题材中篇，6 角色、2 卷 5 章、35 条地府设定（十殿、东岳/酆都、城隍土地、黄泉路—奈何桥—孟婆、六道轮回等，虚构设定单独标注） | `public/guide.js`、`README.md` |
 
 ---
 
