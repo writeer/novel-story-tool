@@ -910,9 +910,17 @@ let worldFilter = '全部';
 let worldKeyword = '';
 // 世界观两种展示方式：卡片网格 / 按标签分组的大纲
 let worldMode = 'card';
-// 设定条目可能上千条，分页渲染
-const WORLD_PAGE_SIZE = 120;
-let worldShown = WORLD_PAGE_SIZE;
+// 设定条目可能上千条，分页渲染；每页条数可调并记在本地
+const WORLD_PAGE_SIZES = [20, 30, 50];
+let worldPageSize = (() => {
+  try {
+    const saved = Number(localStorage.getItem('worldPageSize'));
+    return WORLD_PAGE_SIZES.includes(saved) ? saved : 20;
+  } catch (e) {
+    return 20;
+  }
+})();
+let worldPage = 1;
 
 function renderWorld() {
   const p = state.project;
@@ -943,11 +951,17 @@ function renderWorld() {
           <button class="chip ${worldMode === 'card' ? 'active' : ''}" data-wmode="card">卡片</button>
           <button class="chip ${worldMode === 'outline' ? 'active' : ''}" data-wmode="outline">大纲</button>
         </div>
+        <select class="select world-page-size" id="worldPageSize" title="每页显示条数">
+          ${WORLD_PAGE_SIZES.map(
+            (n) => `<option value="${n}" ${worldPageSize === n ? 'selected' : ''}>每页 ${n} 条</option>`
+          ).join('')}
+        </select>
         <input class="input world-search" id="worldSearch" placeholder="搜索名称 / 描述 / 标签" value="${h(worldKeyword)}" />
       </div>
     </div>
 
-    <div class="${worldMode === 'card' ? 'world-grid' : 'world-outline'}" id="worldGrid"></div>`;
+    <div class="${worldMode === 'card' ? 'world-grid' : 'world-outline'}" id="worldGrid"></div>
+    <div class="world-pager" id="worldPager"></div>`;
 
   renderWorldGrid();
 
@@ -955,20 +969,30 @@ function renderWorld() {
   $$('#worldFilter .chip').forEach((btn) => {
     btn.onclick = () => {
       worldFilter = btn.dataset.cat;
-      worldShown = WORLD_PAGE_SIZE;
+      worldPage = 1;
       $$('#worldFilter .chip').forEach((b) => b.classList.toggle('active', b.dataset.cat === worldFilter));
       renderWorldGrid();
     };
   });
   $('#worldSearch').addEventListener('input', (e) => {
     worldKeyword = e.target.value.trim();
-    worldShown = WORLD_PAGE_SIZE;
+    worldPage = 1;
     renderWorldGrid();
   });
+  $('#worldPageSize').onchange = (e) => {
+    worldPageSize = Number(e.target.value) || 20;
+    worldPage = 1;
+    try {
+      localStorage.setItem('worldPageSize', String(worldPageSize));
+    } catch (err) {
+      // 隐私模式下存不了就只在本次会话生效
+    }
+    renderWorldGrid();
+  };
   $$('#worldViewToggle .chip').forEach((btn) => {
     btn.onclick = () => {
       worldMode = btn.dataset.wmode;
-      worldShown = WORLD_PAGE_SIZE;
+      worldPage = 1;
       renderWorld();
     };
   });
@@ -984,23 +1008,26 @@ function renderWorldGrid() {
     return catOk && (!kw || text.includes(kw));
   });
 
-  if (!entries.length) {
+  const total = entries.length;
+  if (!total) {
     grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${
       (state.project.world || []).length ? '没有符合条件的条目' : '还没有世界观条目，点击「新增条目」开始搭建世界'
     }</div>`;
+    renderWorldPager(0, 0, 0, 1);
     return;
   }
 
-  // 大纲模式：按标签分组，方便在大批量设定里按主题查找
+  // 每页 20 / 30 / 50 条可调；切换筛选或页大小时已把 worldPage 重置为 1
+  const totalPages = Math.max(1, Math.ceil(total / worldPageSize));
+  if (worldPage > totalPages) worldPage = totalPages;
+  const start = (worldPage - 1) * worldPageSize;
+  const pageEntries = entries.slice(start, start + worldPageSize);
+
+  // 大纲模式的分组只针对当前页，保证翻页后页面长度仍然受控
   if (worldMode === 'outline') {
-    renderWorldOutline(grid, entries);
-    return;
-  }
-
-  // 设定条目可能上千条，分批渲染，避免一次性生成过多 DOM 卡住页面
-  const visible = entries.slice(0, worldShown);
-  grid.innerHTML =
-    visible
+    renderWorldOutline(grid, pageEntries);
+  } else {
+    grid.innerHTML = pageEntries
       .map(
         (e) => `
     <div class="world-card">
@@ -1020,21 +1047,43 @@ function renderWorldGrid() {
       }
     </div>`
       )
-      .join('') +
-    (entries.length > visible.length
-      ? `<div class="world-more"><span class="hint">已显示 ${visible.length} / ${entries.length} 条</span>
-           <button class="btn btn-sm" data-world-more>显示更多（剩余 ${entries.length - visible.length} 条）</button></div>`
-      : '');
-
-  const moreBtn = $('[data-world-more]', grid);
-  if (moreBtn) {
-    moreBtn.onclick = () => {
-      worldShown += WORLD_PAGE_SIZE;
-      renderWorldGrid();
-    };
+      .join('');
+    bindWorldCardActions(grid);
   }
 
-  bindWorldCardActions(grid);
+  renderWorldPager(start, pageEntries.length, total, totalPages);
+}
+
+/** 分页条：显示当前范围与页码，上一页 / 下一页 */
+function renderWorldPager(start, count, total, totalPages) {
+  const pager = $('#worldPager');
+  if (!pager) return;
+  if (!total) {
+    pager.innerHTML = '';
+    return;
+  }
+  pager.innerHTML = `
+    <span class="hint">第 ${start + 1}-${start + count} 条 / 共 ${total} 条</span>
+    <div class="world-pager-actions">
+      <button class="btn btn-sm" data-page-prev ${worldPage <= 1 ? 'disabled' : ''}>上一页</button>
+      <span class="hint">第 ${worldPage} / ${totalPages} 页</span>
+      <button class="btn btn-sm" data-page-next ${worldPage >= totalPages ? 'disabled' : ''}>下一页</button>
+    </div>`;
+  const go = (page) => {
+    worldPage = page;
+    renderWorldGrid();
+    // 翻页后回到世界观标题，避免停留在上一页底部
+    const head = $('#tabWorld .page-head');
+    if (head) head.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const prev = $('[data-page-prev]', pager);
+  const next = $('[data-page-next]', pager);
+  if (prev) prev.onclick = () => {
+    if (worldPage > 1) go(worldPage - 1);
+  };
+  if (next) next.onclick = () => {
+    if (worldPage < totalPages) go(worldPage + 1);
+  };
 }
 
 /** 卡片与大纲模式共用的编辑 / 删除绑定 */
