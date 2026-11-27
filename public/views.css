@@ -227,6 +227,9 @@
   font-size: 10px;
   margin-left: 4px;
 }
+/* 写作侧栏的角色可点开详情，直接查看小传 */
+.context-char[data-char-detail] { cursor: pointer; }
+.context-char[data-char-detail]:hover { border-color: var(--primary); }
 
 /* 阅读模式 */
 .reading-wrap { max-width: 780px; margin: 0 auto; }

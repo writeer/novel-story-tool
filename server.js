@@ -110,6 +110,8 @@ app.post('/api/projects/:id/characters', (req, res) => {
     appearance: body.appearance || '',
     quotes: Array.isArray(body.quotes) ? body.quotes : [],
     secrets: body.secrets || '',
+    // 人物小传：角色档案里的长文，写入后会出现在角色详情中
+    bio: body.bio || '',
     notes: body.notes || ''
   };
   project.characters.push(character);
@@ -137,6 +139,7 @@ app.post('/api/projects/:id/characters/batch', (req, res) => {
       appearance: c.appearance || '',
       quotes: Array.isArray(c.quotes) ? c.quotes : [],
       secrets: c.secrets || '',
+      bio: c.bio || '',
       notes: c.notes || ''
     };
     project.characters.push(character);
@@ -152,7 +155,7 @@ app.put('/api/projects/:id/characters/:cid', (req, res) => {
   if (!project) return fail(res, 404, '项目不存在');
   const character = project.characters.find((c) => c.id === req.params.cid);
   if (!character) return fail(res, 404, '角色不存在');
-  const fields = ['name', 'role', 'age', 'gender', 'personality', 'background', 'arc', 'appearance', 'secrets', 'notes'];
+  const fields = ['name', 'role', 'age', 'gender', 'personality', 'background', 'arc', 'appearance', 'secrets', 'notes', 'bio'];
   fields.forEach((f) => {
     if (typeof req.body[f] === 'string') character[f] = req.body[f];
   });

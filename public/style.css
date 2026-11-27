@@ -299,6 +299,52 @@ button { cursor: pointer; }
 .char-line { font-size: 13px; color: var(--text-2); }
 .char-line b { color: var(--text); font-weight: 500; }
 .char-actions { display: flex; gap: 6px; margin-top: auto; padding-top: 6px; flex-wrap: wrap; }
+.char-bio-preview { color: var(--text-2); }
+
+/* ---------------- 人物小传 ---------------- */
+.char-bio-layout {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  gap: 14px;
+  align-items: start;
+}
+.char-bio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: calc(100vh - 300px);
+  overflow: auto;
+}
+.char-bio-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all .15s;
+}
+.char-bio-item:hover { border-color: var(--border-accent); }
+.char-bio-item.active { border-color: var(--primary); background: var(--primary-soft); }
+.char-bio-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.char-bio-item .meta { flex: none; font-size: 11px; color: var(--text-3); }
+.char-bio-item.active .meta { color: var(--primary); }
+.bio-textarea {
+  width: 100%;
+  min-height: calc(100vh - 340px);
+  resize: vertical;
+  line-height: 1.8;
+}
+.char-bio-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+.char-bio-block .label { font-size: 12px; color: var(--text-3); margin-bottom: 6px; }
+.char-bio-block .text { font-size: 13px; line-height: 1.8; white-space: pre-wrap; }
 .empty {
   padding: 48px 20px;
   text-align: center;
@@ -627,6 +673,7 @@ button { cursor: pointer; }
 
 @media (max-width: 860px) {
   .relation-layout { grid-template-columns: 1fr; }
+  .char-bio-layout { grid-template-columns: 1fr; }
   .nav-tabs { display: none; }
   .topbar-project { display: none; }
 }

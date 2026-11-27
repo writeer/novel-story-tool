@@ -133,6 +133,9 @@ const state = {
   streamEnabled: true
 };
 
+// 角色页的两种模式：list 显示卡片，bio 显示人物小传编辑器
+const charBioState = { mode: 'list', charId: null, timer: null };
+
 const VIEW_TITLES = {
   overview: '概览',
   characters: '角色',
@@ -225,7 +228,11 @@ function bindGlobalEvents() {
   };
 
   $$('#navTabs .nav-tab').forEach((btn) => {
-    btn.onclick = () => switchView(btn.dataset.view);
+    btn.onclick = () => {
+      // 从顶部导航进入「角色」时回到卡片列表，小传入口留在页面内
+      if (btn.dataset.view === 'characters') charBioState.mode = 'list';
+      switchView(btn.dataset.view);
+    };
   });
 
   // AI 工具箱
@@ -396,6 +403,8 @@ async function openProject(id) {
   state.selectedRelationId = null;
   // 角色搜索是项目内的临时状态，切换项目时清空
   state.charQuery = '';
+  charBioState.mode = 'list';
+  charBioState.charId = null;
   // 助手抽屉里的问答绑定上一本书，换项目时关掉
   if (window.Assistant) window.Assistant.close();
   state.view = 'overview';
@@ -417,6 +426,12 @@ async function refreshProject() {
 function switchView(view) {
   // 离开写作页前先把未保存内容落盘，避免切换视图丢失正文
   if (state.view === 'writing' && window.WritingView) window.WritingView.flush();
+  // 小传编辑器同样有 1 秒防抖，切走前先保存
+  if (state.view === 'characters' && charBioState.timer) {
+    clearTimeout(charBioState.timer);
+    charBioState.timer = null;
+    saveCharacterBio();
+  }
   state.view = view;
   $$('#navTabs .nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   renderCurrentView();
@@ -539,6 +554,11 @@ function renderOverview() {
 
 function renderCharacters() {
   const p = state.project;
+  // 小传模式走单独布局，避免把长文编辑器塞进卡片网格
+  if (charBioState.mode === 'bio') {
+    renderCharacterBio();
+    return;
+  }
   $('#tabCharacters').innerHTML = `
     <div class="page-head">
       <div>
@@ -546,6 +566,7 @@ function renderCharacters() {
         <p class="page-sub">AI 可补全人设、设计反差、批量生成配角团</p>
       </div>
       <div class="page-actions">
+        <button class="btn" id="charBioNav">人物小传</button>
         <button class="btn btn-ai" id="charBatch">AI 生成配角团</button>
         <button class="btn btn-primary" id="charAdd">新增角色</button>
       </div>
@@ -575,6 +596,7 @@ function renderCharacters() {
   };
   $('#charAdd').onclick = () => openCharacterForm();
   $('#charBatch').onclick = () => aiBatchCharacters();
+  $('#charBioNav').onclick = () => openBioView();
   paint();
 }
 
@@ -595,6 +617,7 @@ function filterCharacters(query) {
       c.appearance,
       Array.isArray(c.quotes) ? c.quotes.join(' ') : '',
       c.secrets,
+      c.bio,
       c.notes
     ]
       .filter(Boolean)
@@ -625,9 +648,11 @@ function characterCardsHtml(list) {
         <div class="char-line"><b>性格：</b>${h(c.personality || '未填写')}</div>
         <div class="char-line"><b>背景：</b>${h(truncate(c.background, 60))}</div>
         <div class="char-line"><b>弧光：</b>${h(truncate(c.arc, 60))}</div>
+        ${c.bio ? `<div class="char-line char-bio-preview"><b>小传：</b>${h(truncate(c.bio, 60))}</div>` : ''}
         <div class="char-actions">
           <button class="btn btn-sm btn-ai" data-ai-expand="${c.id}">AI 扩写</button>
           <button class="btn btn-sm" data-detail="${c.id}">详情</button>
+          <button class="btn btn-sm" data-bio="${c.id}">小传</button>
           <button class="btn btn-sm" data-edit="${c.id}">编辑</button>
           <button class="btn btn-sm btn-ghost" data-del="${c.id}">删除</button>
         </div>
@@ -655,6 +680,123 @@ function bindCharacterCardEvents(root) {
   $$('[data-detail]', root).forEach((b) => {
     b.onclick = () => openCharacterDetail(state.project.characters.find((c) => c.id === b.dataset.detail));
   });
+  $$('[data-bio]', root).forEach((b) => {
+    b.onclick = () => openBioView(b.dataset.bio);
+  });
+}
+
+/** 进入人物小传模式：不带参数时沿用上次选中的角色 */
+function openBioView(charId) {
+  const p = state.project;
+  if (!p || !p.characters.length) return toast('还没有角色，先添加角色再写小传', 'error');
+  charBioState.mode = 'bio';
+  if (charId) charBioState.charId = charId;
+  if (state.view === 'characters') renderCharacters();
+  else switchView('characters');
+}
+
+function currentBioChar() {
+  return state.project.characters.find((c) => c.id === charBioState.charId) || null;
+}
+
+function setBioState(text) {
+  const el = $('#bioSaveState');
+  if (el) el.textContent = text;
+}
+
+/** 保存当前小传；切换角色、退出模式、切视图前都会调用 */
+async function saveCharacterBio() {
+  const el = $('#bioText');
+  const c = currentBioChar();
+  if (!el || !c) return;
+  const text = el.value;
+  if (charBioState.timer) {
+    clearTimeout(charBioState.timer);
+    charBioState.timer = null;
+  }
+  if ((c.bio || '') === text) {
+    setBioState('已保存');
+    return;
+  }
+  try {
+    await api(`/api/projects/${state.project.id}/characters/${c.id}`, 'PUT', { bio: text });
+    c.bio = text;
+    setBioState('已保存');
+  } catch (e) {
+    setBioState('保存失败');
+    toast(e.message, 'error');
+  }
+}
+
+function renderCharacterBio() {
+  const p = state.project;
+  const list = p.characters;
+  if (!list.length) {
+    charBioState.mode = 'list';
+    renderCharacters();
+    return;
+  }
+  if (!charBioState.charId || !list.some((c) => c.id === charBioState.charId)) {
+    charBioState.charId = list[0].id;
+  }
+  const cur = list.find((c) => c.id === charBioState.charId);
+  const items = list
+    .map(
+      (c) => `
+      <div class="char-bio-item ${c.id === cur.id ? 'active' : ''}" data-bio-char="${c.id}">
+        <span class="name">${h(c.name)}</span>
+        <span class="meta">${(c.bio || '').trim() ? '已写' : '未写'}</span>
+      </div>`
+    )
+    .join('');
+
+  $('#tabCharacters').innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">人物小传</h1>
+        <p class="page-sub">选中角色写完整小传，输入后 1 秒自动保存；角色详情、关系图与写作侧栏里都能随时查看</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn" id="bioBack">返回角色列表</button>
+        <button class="btn btn-primary" id="bioSave">保存</button>
+      </div>
+    </div>
+    <div class="char-bio-layout">
+      <aside class="panel">
+        <div class="panel-title">角色 <span class="hint">${list.length} 位</span></div>
+        <div class="char-bio-list">${items}</div>
+      </aside>
+      <section class="panel char-bio-editor">
+        <div class="panel-title">
+          <span>${h(cur.name)}${cur.role ? ` · ${h(cur.role)}` : ''}</span>
+          <span class="editor-meta" id="bioSaveState">已保存</span>
+        </div>
+        <textarea class="textarea bio-textarea" id="bioText" spellcheck="false"
+          placeholder="从出身、经历写到性格成因、关键抉择与结局走向……">${h(cur.bio || '')}</textarea>
+        <p class="hint" style="margin:10px 0 0">小传用于创作参考，不会自动写入正文。切走前会自动保存。</p>
+      </section>
+    </div>`;
+
+  $('#bioBack').onclick = async () => {
+    await saveCharacterBio();
+    charBioState.mode = 'list';
+    renderCharacters();
+  };
+  $('#bioSave').onclick = () => saveCharacterBio();
+  $$('[data-bio-char]', $('#tabCharacters')).forEach((el) => {
+    el.onclick = async () => {
+      if (el.dataset.bioChar === charBioState.charId) return;
+      await saveCharacterBio(); // 切换角色前先落盘，避免刚写的段落丢失
+      charBioState.charId = el.dataset.bioChar;
+      renderCharacterBio();
+    };
+  });
+  $('#bioText').oninput = () => {
+    setBioState('未保存');
+    clearTimeout(charBioState.timer);
+    charBioState.timer = setTimeout(saveCharacterBio, 1000);
+  };
+  updateAiVisibility();
 }
 
 function openCharacterForm(character) {

@@ -422,10 +422,18 @@ function renderChapterContext(ch, liveContent) {
             const tags = [];
             if (fromNodes.has(c.id)) tags.push('大纲');
             if (mentioned.some((m) => m.id === c.id)) tags.push('正文提及');
-            return `<span class="context-char">${h(c.name)}<em>${tags.join('·')}</em></span>`;
+            return `<span class="context-char" data-char-detail="${c.id}" title="查看角色详情与小传">${h(c.name)}<em>${tags.join('·')}</em></span>`;
           })
           .join('')
       : '<p class="hint" style="margin:0">本章暂未关联角色</p>';
+
+    // 写作时想确认人设，直接点角色看详情与小传，不用切到角色页
+    $$('[data-char-detail]', charsEl).forEach((el) => {
+      el.onclick = () => {
+        const c = (p.characters || []).find((x) => x.id === el.dataset.charDetail);
+        if (c) openCharacterDetail(c);
+      };
+    });
   }
 }
 
@@ -1098,6 +1106,14 @@ function openCharacterDetail(c) {
         .join('<br/>')}</div></div>`
     : '';
 
+  // 小传可能很长，单独一块展示，保留换行
+  const bio = String(c.bio || '').trim();
+  const bioBlock = `
+    <div class="char-bio-block">
+      <div class="label">人物小传</div>
+      ${bio ? `<div class="text">${h(bio)}</div>` : '<p class="hint" style="margin:0">还没有写小传，点右下角「写小传」开始</p>'}
+    </div>`;
+
   const { root, close } = openModal({
     title: `角色详情 · ${c.name}`,
     body: `
@@ -1108,10 +1124,16 @@ function openCharacterDetail(c) {
           )
           .join('')}
         ${quotes}
-        ${rows.length || quotes ? '' : '<p class="hint">这个角色还没有填写详细信息</p>'}
+        ${bioBlock}
+        ${rows.length || quotes || bio ? '' : '<p class="hint">这个角色还没有填写详细信息</p>'}
       </div>`,
-    footer: `<button class="btn" data-close>关闭</button><button class="btn btn-primary" id="detailEdit">编辑</button>`
+    footer: `<button class="btn" data-close>关闭</button><button class="btn" id="detailBio">写小传</button><button class="btn btn-primary" id="detailEdit">编辑</button>`
   });
+
+  $('#detailBio', root).onclick = () => {
+    close();
+    if (typeof openBioView === 'function') openBioView(c.id);
+  };
 
   $('#detailEdit', root).onclick = () => {
     close();

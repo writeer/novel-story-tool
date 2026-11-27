@@ -65,7 +65,7 @@ novel-story-tool/
   "characters": [
     { "id": "char-xxxx", "name": "", "role": "", "age": "", "gender": "",
       "personality": "", "background": "", "arc": "", "appearance": "",
-      "quotes": [], "secrets": "", "notes": "" }
+      "quotes": [], "secrets": "", "bio": "", "notes": "" }
   ],
   "relations": [
     { "id": "rel-xxxx", "from": "char-a", "to": "char-b",
@@ -107,6 +107,7 @@ novel-story-tool/
 约定：
 
 - 关系两端存**角色 ID**，AI 上下文里转换成姓名，落库时再映射回 ID。
+- 人物小传承放在 `character.bio`（长文本，可换行），由角色页「人物小传」模式编辑；角色详情、关系图节点、写作侧栏「出场角色」都复用 `openCharacterDetail()` 展示，不另存副本。
 - 大纲可以有**多本**，用 `type` 区分：`master` 剧情总纲、`plot` 剧情大纲、`detail` 细纲、`character` 人物大纲、`bio` 小传、`setting` 设定大纲、`custom` 自定义。
 - 每本大纲的 `nodes` 独立存储，节点按 `chapter`（或序号）排序，缺省时追加到该大纲末尾。
 - `chapters` 与剧情大纲通过 `chapter` 序号关联：写作时按当前章节号筛选「本章大纲」。
@@ -320,6 +321,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-27 | 1.7.0 | 教程示例模板调整为 3 套：保留「雨停之前」「第二把钥匙」，移除「长夜剑歌」，新增「诸国之上」修仙设定模板（1431 条世界观、15 角色、6 关系、3 本大纲） | `public/guide.js`、`public/templates/xiuxian.js`、`public/index.html` |
 | 2026-11-27 | 1.7.0 | 新增世界观批量接口；教程一键创建改为分批导入上千条设定；世界观页改为分页渲染（120/页）；`outline.md` 描述截断到 120 字 | `server.js`、`public/guide.js`、`public/views.js`、`public/views.css`、`lib/store.js` |
 | 2026-11-27 | 1.7.1 | 人物关系图对齐导图交互：滚轮缩放、拖拽平移、点击连线直接打开编辑、列表增加编辑按钮；关系表单改为手动输入角色姓名，姓名不存在时保存失败并提示 | `public/app.js`、`README.md` |
+| 2026-11-27 | 1.8.0 | 角色档案新增「人物小传」：独立编辑模式（左选角色 + 右长文编辑器，1 秒防抖自动保存），卡片显示小传预览与入口；角色详情、关系图、写作侧栏出场角色均可查看小传 | `public/app.js`、`public/views.js`、`public/style.css`、`public/views.css`、`server.js` |
 
 ---
 
@@ -366,6 +368,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] 删除地图会同时删除项目目录下的底图文件
 - [ ] 人物关系图可滚轮缩放、拖拽平移，点击连线直接打开关系编辑，列表行有编辑/删除按钮
 - [ ] 新增/编辑关系时手动输入角色姓名，姓名不存在会提示失败且不写入数据
+- [ ] 角色页「人物小传」可选中角色写长文，输入后 1 秒自动保存，返回列表后卡片显示小传预览
+- [ ] 角色详情（含关系图节点、写作侧栏出场角色入口）能查看小传，并可跳转「写小传」
 
 ---
 
