@@ -377,11 +377,8 @@
   font-size: 13px;
   color: var(--text-2);
   margin: 0 0 10px;
-  min-height: 42px;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .world-tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .world-toolbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -410,7 +407,7 @@
 .world-outline-list { display: flex; flex-direction: column; gap: 2px; }
 .world-outline-item {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   padding: 6px 8px;
   border-radius: 6px;
@@ -431,9 +428,8 @@
   min-width: 0;
   color: var(--text-2);
   font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .world-outline-item .wo-ops { display: flex; gap: 2px; flex: none; opacity: 0; }
 .world-outline-item:hover .wo-ops { opacity: 1; }
@@ -1074,7 +1070,7 @@
 .wt-meta { font-size: 11px; color: var(--text-3); }
 .wt-ops { margin-left: auto; display: flex; gap: 2px; flex: none; opacity: 0; }
 .wt-row:hover .wt-ops { opacity: 1; }
-.wt-desc { margin: 0 0 6px; font-size: 12px; color: var(--text-3); line-height: 1.6; }
+.wt-desc { margin: 0 0 6px; font-size: 12px; color: var(--text-3); line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .wt-children { margin-left: 22px; border-left: 1px dashed var(--border); }
 
 /* ---------------- 角色按势力分组 ---------------- */

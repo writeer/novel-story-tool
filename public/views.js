@@ -1097,7 +1097,7 @@ function renderWorldGrid() {
         </div>
       </div>
       <h3>${h(e.name)}</h3>
-      <p>${h(truncate(e.description || '暂无描述', 90))}</p>
+      <p>${h(e.description || '暂无描述')}</p>
       ${
         (e.tags || []).length
           ? `<div class="world-tags">${e.tags.map((t) => `<span class="tag">${h(t)}</span>`).join('')}</div>`
@@ -1216,7 +1216,7 @@ function renderWorldTree(box) {
             <button class="btn btn-sm btn-ghost" data-world-del="${e.id}">删除</button>
           </span>
         </div>
-        ${e.description ? `<p class="wt-desc" style="padding-left:${depth * 18 + 34}px">${h(truncate(e.description, 110))}</p>` : ''}
+        ${e.description ? `<p class="wt-desc" style="padding-left:${depth * 18 + 34}px">${h(e.description)}</p>` : ''}
         ${kids.length && open ? `<div class="wt-children">${kids.map((k) => renderNode(k, depth + 1)).join('')}</div>` : ''}
       </div>`;
   };
@@ -1348,7 +1348,7 @@ function renderWorldOutline(box, entries) {
             <div class="world-outline-item" data-world-open="${e.id}">
               <span class="world-cat">${h(e.category || '其他')}</span>
               <span class="wo-name">${h(e.name)}</span>
-              <span class="wo-desc">${h(truncate(e.description || '暂无描述', 90))}</span>
+              <span class="wo-desc">${h(e.description || '暂无描述')}</span>
               <span class="wo-ops">
                 <button class="btn btn-sm btn-ghost" data-world-edit="${e.id}">编辑</button>
                 <button class="btn btn-sm btn-ghost" data-world-del="${e.id}">删除</button>
