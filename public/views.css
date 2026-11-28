@@ -1092,3 +1092,10 @@
 .char-faction-line { color: var(--text-3); }
 
 .world-tag-filter { width: auto; max-width: 190px; flex: none; }
+
+.world-card { cursor: pointer; }
+.world-card:hover { border-color: var(--accent); }
+.wt-desc.clickable { cursor: pointer; }
+.wt-desc.clickable:hover { color: var(--accent); }
+.world-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.world-detail-desc { white-space: pre-wrap; word-break: break-word; font-size: 14px; line-height: 1.85; color: var(--text-1); }

@@ -1088,7 +1088,7 @@ function renderWorldGrid() {
     grid.innerHTML = pageEntries
       .map(
         (e) => `
-    <div class="world-card">
+    <div class="world-card" data-world-card="${e.id}" title="点击查看全文">
       <div class="world-card-head">
         <span class="world-cat">${h(e.category || '其他')}</span>
         <div class="world-card-actions">
@@ -1097,7 +1097,7 @@ function renderWorldGrid() {
         </div>
       </div>
       <h3>${h(e.name)}</h3>
-      <p>${h(e.description || '暂无描述')}</p>
+      <p>${h(truncate(e.description || '暂无描述', 90))}</p>
       ${
         (e.tags || []).length
           ? `<div class="world-tags">${e.tags.map((t) => `<span class="tag">${h(t)}</span>`).join('')}</div>`
@@ -1216,7 +1216,7 @@ function renderWorldTree(box) {
             <button class="btn btn-sm btn-ghost" data-world-del="${e.id}">删除</button>
           </span>
         </div>
-        ${e.description ? `<p class="wt-desc" style="padding-left:${depth * 18 + 34}px">${h(e.description)}</p>` : ''}
+        ${e.description ? `<p class="wt-desc clickable" data-world-desc="${e.id}" title="点击查看全文" style="padding-left:${depth * 18 + 34}px">${h(truncate(e.description, 110))}</p>` : ''}
         ${kids.length && open ? `<div class="wt-children">${kids.map((k) => renderNode(k, depth + 1)).join('')}</div>` : ''}
       </div>`;
   };
@@ -1234,6 +1234,13 @@ function renderWorldTree(box) {
       if (worldExpanded.has(id)) worldExpanded.delete(id);
       else worldExpanded.add(id);
       renderWorldTree(box);
+    };
+  });
+  $$('[data-world-desc]', box).forEach((p) => {
+    p.onclick = (ev) => {
+      ev.stopPropagation();
+      const entry = state.project.world.find((w) => w.id === p.dataset.worldDesc);
+      if (entry) openWorldDetail(entry);
     };
   });
   $$('.wt-row', box).forEach((row) => {
@@ -1284,6 +1291,13 @@ function renderWorldPager(start, count, total, totalPages) {
 
 /** 卡片与大纲模式共用的编辑 / 删除绑定 */
 function bindWorldCardActions(root) {
+  $$('[data-world-card]', root).forEach((card) => {
+    card.onclick = (e) => {
+      if (e.target.closest('button')) return;
+      const entry = state.project.world.find((w) => w.id === card.dataset.worldCard);
+      if (entry) openWorldDetail(entry);
+    };
+  });
   $$('[data-world-edit]', root).forEach((b) => {
     b.onclick = () => openWorldForm(state.project.world.find((w) => w.id === b.dataset.worldEdit));
   });
@@ -1348,7 +1362,7 @@ function renderWorldOutline(box, entries) {
             <div class="world-outline-item" data-world-open="${e.id}">
               <span class="world-cat">${h(e.category || '其他')}</span>
               <span class="wo-name">${h(e.name)}</span>
-              <span class="wo-desc">${h(e.description || '暂无描述')}</span>
+              <span class="wo-desc">${h(truncate(e.description || '暂无描述', 90))}</span>
               <span class="wo-ops">
                 <button class="btn btn-sm btn-ghost" data-world-edit="${e.id}">编辑</button>
                 <button class="btn btn-sm btn-ghost" data-world-del="${e.id}">删除</button>
@@ -1371,7 +1385,7 @@ function renderWorldOutline(box, entries) {
     row.onclick = (e) => {
       if (e.target.closest('[data-world-edit]') || e.target.closest('[data-world-del]')) return;
       const entry = state.project.world.find((w) => w.id === row.dataset.worldOpen);
-      if (entry) openWorldForm(entry);
+      if (entry) openWorldDetail(entry);
     };
   });
   bindWorldCardActions(box);
@@ -1406,6 +1420,29 @@ function worldParentOptions(entry) {
       )
       .join('')
   );
+}
+
+/** 世界观详情：列表只显示摘要，完整描述在这里查看 */
+function openWorldDetail(entry) {
+  if (!entry) return;
+  const tags = (entry.tags || []).map((t) => `<span class="tag">${h(t)}</span>`).join('');
+  const { root, close } = openModal({
+    title: entry.name,
+    wide: true,
+    body: `
+      <div class="world-detail-meta">
+        <span class="world-cat">${h(entry.category || '其他')}</span>
+        <span class="tag">层级 ${entry.level || 1}</span>
+        ${entry.parent ? `<span class="tag">上级：${h(entry.parent)}</span>` : ''}
+      </div>
+      ${tags ? `<div class="world-tags" style="margin-bottom:12px">${tags}</div>` : ''}
+      <div class="world-detail-desc">${h(entry.description || '暂无描述')}</div>`,
+    footer: `<button class="btn" data-close>关闭</button><button class="btn btn-primary" id="wdEdit">编辑</button>`
+  });
+  $('#wdEdit', root).onclick = () => {
+    close();
+    openWorldForm(entry);
+  };
 }
 
 function openWorldForm(entry) {
