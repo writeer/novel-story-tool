@@ -947,6 +947,31 @@
   padding-right: 2px;
 }
 .qa-empty { font-size: 12px; line-height: 1.9; color: var(--text-3); }
+
+/* 最近讨论记录：折叠在消息区上方，展开后内部滚动，不挤压输入框 */
+.qa-memory {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.qa-memory > summary { cursor: pointer; user-select: none; }
+.qa-memory-list {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+.qa-memory-item { border-top: 1px dashed var(--border); padding-top: 6px; }
+.qa-memory-item:first-child { border-top: 0; padding-top: 0; }
+.qa-memory-time { font-size: 11px; color: var(--text-3); margin-bottom: 2px; }
+.qa-memory-text { color: var(--text); font-size: 12px; line-height: 1.7; }
+.qa-memory-text p { margin: 2px 0; }
+.qa-memory-text ul { margin: 2px 0; padding-left: 16px; }
 .qa-msg { display: flex; }
 .qa-msg.user { justify-content: flex-end; }
 .qa-msg .bubble {

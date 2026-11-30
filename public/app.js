@@ -1258,6 +1258,7 @@ function renderRelationHierarchy() {
       </div>
       <div class="page-actions">
         ${relationModeSwitchHtml()}
+        <button class="btn btn-sm btn-ai" id="relAi">AI 识别关系</button>
         <button class="btn btn-sm" id="relExpandAll">展开全部</button>
         <button class="btn btn-sm" id="relCollapseAll">收起全部</button>
         <button class="btn btn-primary" id="relAdd">新增关系</button>
@@ -1293,6 +1294,7 @@ function renderRelationHierarchy() {
     </div>`;
 
   $('#relAdd').onclick = () => openRelationForm();
+  $('#relAi').onclick = () => aiDetectRelations();
   $('#relExpandAll').onclick = () => {
     const walkAll = (node) => {
       if (node.children.length) relationTreeExpanded.add(node.id);
@@ -1368,6 +1370,7 @@ function renderRelationHierarchy() {
 
   bindRelationGraph();
   bindRelationModeSwitch();
+  updateAiVisibility();
 }
 
 let relationGraphDrag = null;
@@ -1641,6 +1644,7 @@ function renderRelationNetwork() {
       </div>
       <div class="page-actions">
         ${relationModeSwitchHtml()}
+        <button class="btn btn-sm btn-ai" id="relAi">AI 识别关系</button>
         <button class="btn btn-sm" id="relRelayout">重新布局</button>
         <button class="btn btn-primary" id="relAdd">新增关系</button>
       </div>
@@ -1674,6 +1678,7 @@ function renderRelationNetwork() {
     </div>`;
 
   $('#relAdd').onclick = () => openRelationForm();
+  $('#relAi').onclick = () => aiDetectRelations();
   $('#relRelayout').onclick = () => {
     relationNetworkCache = { key: '', data: null };
     renderRelationNetwork();
@@ -1737,6 +1742,7 @@ function renderRelationNetwork() {
 
   bindRelationModeSwitch();
   bindRelationNetworkGraph(data);
+  updateAiVisibility();
 }
 
 let relationNetworkDragHandler = null;
@@ -2092,6 +2098,257 @@ function aiLoveTriangle(relation) {
       await refreshProject();
     }
   });
+}
+
+/**
+ * 关系识别专用上下文。
+ * 角色可能有几百个、世界观上千条，直接套 projectContext() 会把上下文撑爆，
+ * 所以这里只给每个角色保留姓名/定位/势力链等短字段，主要人物才附带性格与背景，
+ * 剧情只取摘要，已有关系用于让模型避开重复。
+ */
+function relationDetectContext() {
+  const p = state.project;
+  const nameOf = (id) => (p.characters.find((c) => c.id === id) || {}).name || '';
+  const nameSet = new Set(p.characters.map((c) => c.name));
+  // 大纲节点里的 characters 可能存角色 ID，也可能直接写的姓名，两种都还原成姓名
+  const toName = (v) => nameOf(v) || (nameSet.has(v) ? v : '');
+
+  // 主要人物才带详细设定，其余只带身份与势力，控制整体体积
+  const isMain = (c) =>
+    /主角|主要|重要|男主|女主|反派|核心/.test(c.role || '') || (c.bio || '').trim().length > 0;
+  const mainIds = new Set(p.characters.filter(isMain).slice(0, 60).map((c) => c.id));
+
+  const storyNodes = [];
+  outer: for (const ol of projectOutlines()) {
+    if (!['master', 'plot', 'detail'].includes(ol.type)) continue;
+    for (const n of [...(ol.nodes || [])].sort((a, b) => (a.chapter || 0) - (b.chapter || 0))) {
+      if (storyNodes.length >= 120) break outer;
+      storyNodes.push({
+        outline: ol.title,
+        chapter: n.chapter,
+        title: n.title,
+        summary: truncate(n.summary || '', 120),
+        characters: (n.characters || []).map(toName).filter(Boolean).slice(0, 8)
+      });
+    }
+  }
+
+  return {
+    works: {
+      name: p.name,
+      genre: p.genre,
+      coreCouple: p.coreCouple,
+      summary: truncate(p.summary || '', 300)
+    },
+    characters: p.characters.map((c) => {
+      const base = {
+        name: c.name,
+        role: c.role || '',
+        realm: c.realm || '',
+        faction: (c.factionPath || []).join(' > ') || c.faction || ''
+      };
+      if (mainIds.has(c.id)) {
+        base.personality = truncate(c.personality || '', 90);
+        base.background = truncate(c.background || '', 140);
+        base.bio = truncate(c.bio || '', 160);
+        base.arc = truncate(c.arc || '', 80);
+      }
+      return base;
+    }),
+    storyNodes,
+    chapters: (p.chapters || [])
+      .slice()
+      .sort((a, b) => (a.chapter || 0) - (b.chapter || 0))
+      .slice(0, 40)
+      .map((c) => ({ chapter: c.chapter, title: c.title, summary: truncate(c.summary || '', 100) })),
+    // 只带顶层势力名称，帮助模型理解阵营，不带几千条设定正文
+    factionRoots: (p.world || [])
+      .filter((w) => w.category === '势力' && !w.parentId)
+      .slice(0, 40)
+      .map((w) => w.name),
+    existingRelations: p.relations.map((r) => ({
+      from: nameOf(r.from) || r.from,
+      to: nameOf(r.to) || r.to,
+      type: r.type || ''
+    }))
+  };
+}
+
+/**
+ * 把模型返回的关系候选映射成角色 ID。
+ * 姓名对不上、两端相同、与已有关系重复的会被剔除或标注，避免落库到不存在的角色。
+ */
+function normalizeRelationCandidates(list) {
+  const p = state.project;
+  const byName = new Map(p.characters.map((c) => [c.name, c]));
+  const existing = new Set(p.relations.map((r) => [r.from, r.to].sort().join('|')));
+  const seen = new Set();
+  const out = [];
+  (Array.isArray(list) ? list : []).forEach((r) => {
+    if (!r) return;
+    const from = byName.get(String(r.from || '').trim());
+    const to = byName.get(String(r.to || '').trim());
+    if (!from || !to || from.id === to.id) return;
+    const key = [from.id, to.id].sort().join('|');
+    if (seen.has(key)) return;
+    seen.add(key);
+    const duplicate = existing.has(key);
+    out.push({
+      fromId: from.id,
+      toId: to.id,
+      fromName: from.name,
+      toName: to.name,
+      type: String(r.type || '关系').trim().slice(0, 10),
+      description: String(r.description || '').trim(),
+      evidence: String(r.evidence || '').trim(),
+      strength: Math.max(0, Math.min(100, Number(r.strength) || 50)),
+      duplicate,
+      checked: !duplicate
+    });
+  });
+  return out;
+}
+
+/** AI 自动识别人物关系：先展示候选清单，勾选确认后才批量落库 */
+function aiDetectRelations() {
+  const p = state.project;
+  if (!p) return;
+  if (!state.aiConfig.ready) return toast('AI 未配置，请先在「AI 设置」中填写接口信息', 'error');
+  if (!(p.characters || []).length) return toast('还没有角色，无法识别关系', 'error');
+
+  const { root, close } = openModal({
+    title: 'AI 自动识别人物关系',
+    wide: true,
+    body: `
+      <p class="hint" style="margin-top:0">AI 会综合角色卡、剧情大纲/章节摘要与所属势力，给出有依据的关系候选。结果需要你勾选确认后才会写入；与已有关系重复的候选会标注并默认不选。</p>
+      <div class="field">
+        <label>识别范围与偏好（可选）</label>
+        <textarea class="textarea" id="relAiInput" rows="2" placeholder="例如：重点识别主线人物；忽略只有同势力但剧情没有交集的角色"></textarea>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+        <button class="btn btn-primary" id="relAiRun">开始识别</button>
+        <span class="hint" style="margin:0" id="relAiStatus"></span>
+      </div>
+      <div id="relAiBody"><div class="empty" style="margin:0">尚未识别</div></div>`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn btn-primary" id="relAiSave" disabled>写入选中</button>`
+  });
+
+  let candidates = [];
+  const saveBtn = $('#relAiSave', root);
+
+  const refreshSaveLabel = () => {
+    const n = candidates.filter((c) => c.checked && !c.duplicate).length;
+    saveBtn.disabled = !n;
+    saveBtn.textContent = n ? `写入选中（${n}）` : '写入选中';
+  };
+
+  const renderCandidates = () => {
+    const body = $('#relAiBody', root);
+    if (!body) return;
+    if (!candidates.length) {
+      body.innerHTML = '<div class="empty" style="margin:0">没有识别到可用的关系候选</div>';
+      saveBtn.disabled = true;
+      return;
+    }
+    body.innerHTML = candidates
+      .map(
+        (c, i) => `
+      <div class="rel-cand ${c.duplicate ? 'dup' : ''}">
+        <input type="checkbox" data-cand="${i}" ${c.checked ? 'checked' : ''} ${c.duplicate ? 'disabled' : ''} />
+        <div class="rel-cand-main">
+          <div class="rel-cand-title">
+            <span>${h(c.fromName)} → ${h(c.toName)}</span>
+            <span class="rel-cand-tag">${h(c.type || '关系')}</span>
+            <span class="rel-cand-tag">强度 ${c.strength}</span>
+            ${c.duplicate ? '<span class="rel-cand-dup">已存在 · 跳过</span>' : ''}
+          </div>
+          ${c.description ? `<div class="rel-cand-desc">${h(c.description)}</div>` : ''}
+          ${c.evidence ? `<div class="rel-cand-meta">依据：${h(c.evidence)}</div>` : ''}
+        </div>
+      </div>`
+      )
+      .join('');
+    $$('[data-cand]', body).forEach((box) => {
+      box.onchange = () => {
+        const item = candidates[Number(box.dataset.cand)];
+        if (item) item.checked = box.checked;
+        refreshSaveLabel();
+      };
+    });
+    refreshSaveLabel();
+  };
+
+  $('#relAiRun', root).onclick = async () => {
+    const runBtn = $('#relAiRun', root);
+    const status = $('#relAiStatus', root);
+    runBtn.disabled = true;
+    status.textContent = '识别中…（角色较多时可能需要一会儿）';
+    $('#relAiBody', root).innerHTML = '<div class="empty" style="margin:0">正在分析角色与剧情…</div>';
+    saveBtn.disabled = true;
+
+    const input = $('#relAiInput', root).value.trim() || '请识别当前作品中已经明确存在或剧情强烈暗示的人物关系。';
+    try {
+      let data = await api('/api/ai/generate', 'POST', {
+        scene: 'relation_detect',
+        input,
+        context: relationDetectContext()
+      });
+      // 输出被 max_tokens 截断时 JSON 不完整，放宽上限重跑一次
+      if (!data.parsed && data.truncated) {
+        try {
+          const retry = await api('/api/ai/generate', 'POST', {
+            scene: 'relation_detect',
+            input,
+            context: relationDetectContext(),
+            options: { maxTokens: 16000 }
+          });
+          if (retry.parsed || String(retry.raw || '').length > String(data.raw || '').length) data = retry;
+        } catch (e) {
+          // 重试失败保留第一次结果
+        }
+      }
+      const list = (data.parsed && data.parsed.data && data.parsed.data.relations) || [];
+      candidates = normalizeRelationCandidates(list);
+      const validCount = candidates.filter((c) => !c.duplicate).length;
+      const dupCount = candidates.length - validCount;
+      status.textContent = candidates.length
+        ? `识别到 ${candidates.length} 条：可写入 ${validCount} 条${dupCount ? `，已有 ${dupCount} 条` : ''}`
+        : '没有识别到可用的关系';
+      renderCandidates();
+    } catch (e) {
+      status.textContent = '';
+      const body = $('#relAiBody', root);
+      if (body) body.innerHTML = `<div class="hint" style="color:var(--danger);margin:0">${h(e.message)}</div>`;
+      toast(e.message, 'error');
+    } finally {
+      runBtn.disabled = false;
+    }
+  };
+
+  saveBtn.onclick = async () => {
+    const picked = candidates.filter((c) => c.checked && !c.duplicate);
+    if (!picked.length) return;
+    saveBtn.disabled = true;
+    saveBtn.textContent = '写入中…';
+    try {
+      await api(`/api/projects/${p.id}/relations/batch`, 'POST', {
+        relations: picked.map((c) => ({
+          from: c.fromId,
+          to: c.toId,
+          type: c.type,
+          description: c.description,
+          strength: c.strength
+        }))
+      });
+      close();
+      toast(`已写入 ${picked.length} 条人物关系`, 'success');
+      await refreshProject();
+    } catch (e) {
+      saveBtn.disabled = false;
+      refreshSaveLabel();
+      toast(e.message, 'error');
+    }
+  };
 }
 
 /* ------------------------------ 旧时间线视图（已由大纲模块取代，保留但不再挂载） ------------------------------ */

@@ -12,6 +12,10 @@ const ASSISTANT_MODES = [
   { id: 'map', label: '分析地图' }
 ];
 
+// 只有对话型能力需要跨会话记忆；校对/改写/地图属于一次性任务，记录摘要反而浪费上下文
+const ASSISTANT_MEMORY_MODES = ['qa', 'help'];
+const ASSISTANT_MEMORY_LIMIT = 3;
+
 const ASSISTANT_SUGGESTIONS = {
   qa: [
     '帮我梳理当前主线的三个主要矛盾',
@@ -56,7 +60,14 @@ const assistantState = {
   mapId: null,
   seq: 0,
   // 每种能力独立线程：校对/改写产生的长文不会污染剧情问答的上下文
-  threads: { qa: [], help: [], revise: [], proof: [], map: [] }
+  threads: { qa: [], help: [], revise: [], proof: [], map: [] },
+  // 对话型能力的跨会话记忆：每个作品最多保留 3 条讨论摘要
+  projectName: '',
+  memory: { qa: [], help: [] },
+  // 已摘要到第几条消息，避免同一段讨论被重复总结
+  summarizedUpTo: { qa: 0, help: 0 },
+  // 正在生成摘要的模式，防止关闭抽屉与清空同时触发两次
+  summarizing: {}
 };
 
 /** 极简 Markdown 渲染：标题、列表、粗体、行内代码，够聊天用即可 */
@@ -123,6 +134,136 @@ function buildAssistant() {
 
 function currentThread() {
   return assistantState.threads[assistantState.mode] || [];
+}
+
+/* ------------------------------ 讨论记忆 ------------------------------ */
+
+function assistantMemoryKey(projectId, mode) {
+  return `assistantMemory:${projectId}:${mode}`;
+}
+
+/** 读取某个作品在某个能力下最近的讨论摘要（最多 3 条） */
+function readAssistantMemory(projectId, mode) {
+  if (!projectId) return [];
+  try {
+    const list = JSON.parse(localStorage.getItem(assistantMemoryKey(projectId, mode)) || '[]');
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((m) => m && typeof m.text === 'string' && m.text.trim())
+      .slice(0, ASSISTANT_MEMORY_LIMIT);
+  } catch (e) {
+    // 数据损坏时按没有记录处理，不能影响对话本身
+    return [];
+  }
+}
+
+function loadAssistantMemory(projectId) {
+  const out = {};
+  ASSISTANT_MEMORY_MODES.forEach((mode) => {
+    out[mode] = readAssistantMemory(projectId, mode);
+  });
+  return out;
+}
+
+function saveAssistantMemory(mode) {
+  const pid = assistantState.projectId;
+  if (!pid) return;
+  try {
+    localStorage.setItem(
+      assistantMemoryKey(pid, mode),
+      JSON.stringify((assistantState.memory[mode] || []).slice(0, ASSISTANT_MEMORY_LIMIT))
+    );
+  } catch (e) {
+    // 隐私模式下写不进去，只是失去跨刷新记忆，不影响当前对话
+  }
+}
+
+/** 抽屉顶部的「最近讨论记录」，默认折叠，不挤占消息区 */
+function assistantMemoryHtml(mode) {
+  if (!ASSISTANT_MEMORY_MODES.includes(mode)) return '';
+  const list = assistantState.memory[mode] || [];
+  if (!list.length) return '';
+  return `<details class="qa-memory">
+    <summary>最近讨论记录（${list.length}/${ASSISTANT_MEMORY_LIMIT}）· 助手已记住这些结论</summary>
+    <div class="qa-memory-list">
+      ${list
+        .map(
+          (m) => `<div class="qa-memory-item">
+            <div class="qa-memory-time">${h(m.at || '')}</div>
+            <div class="qa-memory-text">${liteMarkdown(m.text)}</div>
+          </div>`
+        )
+        .join('')}
+    </div>
+  </details>`;
+}
+
+function refreshAssistantMemory() {
+  const box = $('#qaMemory');
+  if (box) box.innerHTML = assistantMemoryHtml(assistantState.mode);
+}
+
+/**
+ * 把当前对话中尚未记录的部分压缩成一条摘要，最多保留最近 3 条。
+ * 关闭抽屉、清空对话、切换作品时触发；失败静默，不打断正常对话。
+ */
+async function summarizeAssistantDiscussion(mode, opts = {}) {
+  if (!ASSISTANT_MEMORY_MODES.includes(mode)) return;
+  if (!state.aiConfig.ready || assistantState.busy || assistantState.summarizing[mode]) return;
+  const thread = assistantState.threads[mode] || [];
+  const from = assistantState.summarizedUpTo[mode] || 0;
+  const pending = thread.slice(from).filter((m) => !m.pending && m.text);
+  // 至少一轮完整问答才值得记录，避免把一句寒暄也存成摘要
+  if (pending.length < 2) return;
+
+  const pid = assistantState.projectId;
+  const projectName = assistantState.projectName || '当前作品';
+  const input = `作品：${projectName}\n能力：${mode === 'help' ? '使用说明' : '剧情问答'}\n\n${pending
+    .map((m) => `${m.role === 'user' ? '作者' : 'AI'}：${m.text}`)
+    .join('\n\n')}`;
+
+  assistantState.summarizing[mode] = true;
+  try {
+    const data = await api('/api/ai/generate', 'POST', {
+      scene: 'discussion_summary',
+      input,
+      context: '',
+      options: { plainText: true, temperature: 0.3, maxTokens: 700 }
+    });
+    const text = String((data.parsed && data.parsed.content) || data.raw || '').trim();
+    if (!text) return;
+    const entry = {
+      at: new Date().toLocaleString('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit'
+      }),
+      text
+    };
+
+    if (assistantState.projectId === pid) {
+      assistantState.memory[mode] = [entry, ...(assistantState.memory[mode] || [])].slice(0, ASSISTANT_MEMORY_LIMIT);
+      saveAssistantMemory(mode);
+      if (assistantState.open && assistantState.mode === mode) refreshAssistantMemory();
+      if (opts.notify) toast('已记录本次讨论摘要', 'success');
+    } else if (pid) {
+      // 生成期间切了作品：直接补写到原作品的历史，绝不能写进新作品
+      const oldList = [entry, ...readAssistantMemory(pid, mode)].slice(0, ASSISTANT_MEMORY_LIMIT);
+      try {
+        localStorage.setItem(assistantMemoryKey(pid, mode), JSON.stringify(oldList));
+      } catch (e) {}
+    }
+
+    // 只有线程没被清空或替换时才推进游标，否则会漏记下一段讨论
+    if (assistantState.projectId === pid && assistantState.threads[mode] === thread) {
+      assistantState.summarizedUpTo[mode] = thread.length;
+    }
+  } catch (e) {
+    // 摘要失败不提示：下次结束讨论时会再次尝试
+  } finally {
+    assistantState.summarizing[mode] = false;
+  }
 }
 
 /** 章节/地图选择在项目数据变化后可能失效，渲染前统一校正 */
@@ -206,6 +347,7 @@ function renderAssistantMode() {
   const mode = assistantState.mode;
   body.innerHTML = `
     ${assistantModeBarHtml(mode)}
+    <div id="qaMemory">${assistantMemoryHtml(mode)}</div>
     <div class="qa-messages" id="qaMessages"></div>
     <div class="qa-suggest" id="qaSuggest">
       ${ASSISTANT_SUGGESTIONS[mode].map((s) => `<button class="chip" data-qa-suggest="${h(s)}">${h(s)}</button>`).join('')}
@@ -243,8 +385,12 @@ function renderAssistantMode() {
     };
   });
   $('#qaClear').onclick = () => {
+    // 清空即视为本次讨论结束，先把这段对话记成摘要
+    summarizeAssistantDiscussion(mode, { notify: true });
     assistantState.threads[mode] = [];
+    assistantState.summarizedUpTo[mode] = 0;
     renderAssistantMessages();
+    refreshAssistantMemory();
   };
   $('#qaSend').onclick = () => sendAssistantMessage();
   $('#qaInput').addEventListener('keydown', (e) => {
@@ -309,6 +455,19 @@ function buildAssistantHistory(thread) {
     .filter((m) => !m.pending && m.text && (m.role === 'user' || m.role === 'ai'))
     .slice(-6)
     .map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.text }));
+}
+
+/** 对话型能力的上下文：作品设定 + 最近几次讨论摘要 */
+function assistantContext() {
+  const base = projectContext() || {};
+  const mode = assistantState.mode;
+  if (!ASSISTANT_MEMORY_MODES.includes(mode)) return base;
+  const list = assistantState.memory[mode] || [];
+  if (!list.length) return base;
+  return {
+    ...base,
+    discussionSummaries: list.map((m) => ({ date: m.at || '', summary: m.text }))
+  };
 }
 
 function mapAssistantContext(map) {
@@ -456,7 +615,7 @@ async function sendAssistantMessage() {
       const data = await streamGenerate(
         task.scene,
         task.input,
-        projectContext(),
+        assistantContext(),
         (delta) => {
           answer.text += delta;
           answer.pending = false;
@@ -559,19 +718,24 @@ const Assistant = {
       openAssistantProjectPicker();
       return;
     }
-    // 换作品时清空所有线程，避免上下文串到另一本书
+    // 换作品时清空所有线程，避免上下文串到另一本书；讨论摘要按作品分别恢复
     if (assistantState.projectId !== state.project.id) {
       assistantState.projectId = state.project.id;
       assistantState.threads = { qa: [], help: [], revise: [], proof: [], map: [] };
+      assistantState.memory = loadAssistantMemory(state.project.id);
+      assistantState.summarizedUpTo = { qa: 0, help: 0 };
       assistantState.chapterId = null;
       assistantState.mapId = null;
     }
+    assistantState.projectName = state.project.name;
     assistantState.open = true;
     $('#aiDrawer').classList.remove('hidden');
     $('#btnAssistant').classList.add('active');
     buildAssistant();
   },
   close() {
+    // 关闭抽屉视为本次讨论结束，在后台记录摘要；不阻塞关闭，也允许失败
+    summarizeAssistantDiscussion(assistantState.mode);
     assistantState.open = false;
     $('#aiDrawer').classList.add('hidden');
     $('#btnAssistant').classList.remove('active');

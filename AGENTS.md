@@ -190,12 +190,12 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 
 `outline_generate`、`worldview_expand`、`project_review`、
 `character_expand`、`character_contrast`、`character_batch`、
-`cp_design`、`relation_advice`、`love_triangle`、
+`cp_design`、`relation_advice`、`relation_detect`、`love_triangle`、
 `chapter_expand`、`chapter_continue`、`chapter_polish`、`trope_generate`、`foreshadow`、
 `fragment_sort`、`consistency_check`、`outline_polish`、`timeline_continue`、
-`plot_qa`、`app_help`、`proofread`、`plot_revise`、`map_analyze`。
+`plot_qa`、`app_help`、`proofread`、`plot_revise`、`map_analyze`、`discussion_summary`。
 
-`plot_qa`、`app_help`、`proofread` 是**纯文本场景**，不套 JSON 约束（前端传 `options.plainText: true`，后端 `buildSystemPrompt` 会跳过 schema 追加）；其余场景一律输出 JSON。
+`plot_qa`、`app_help`、`proofread`、`discussion_summary` 是**纯文本场景**，不套 JSON 约束（前端传 `options.plainText: true`，后端 `buildSystemPrompt` 会跳过 schema 追加）；其余场景一律输出 JSON。
 
 `map_analyze` 支持图像输入：前端把底图缩到 1024px 后以 dataURL 放进 `options.images`，后端按 OpenAI 多模态格式组装 `messages[].content`。模型不支持图像时前端会自动退回纯文字分析并提示用户。上传底图后前端会自动跑一次识图分析（结果仍需勾选确认），模型返回的 `factions` / `regions` / `markers` 带 0-100 百分比坐标，确认后可写入地图并同步生成世界观条目。
 
@@ -242,6 +242,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - **地图坐标只用百分比**：新增区域/据点一律存 0-100 的相对坐标，禁止存像素；底图文件由后端管理，前端只通过 `/maps/:mid/image` 读取。上传底图后自动识图的结果必须经过勾选确认才写入；AI 坐标要夹紧到 0-100 并保证矩形落在图内；同步世界观按名称去重。
 - **AI 助手是抽屉不是视图**：`assistant.js` 管理 `#aiDrawer`，五种能力（剧情问答、使用说明、改正文、查错别字、分析地图）共用 `assistantState`，每种能力独立线程 `threads[mode]`，避免校对/改写的长文污染剧情问答上下文；异步回调结束前 DOM 可能已被切标签或关闭，所有 `finally` 里的 DOM 操作必须判空。布局上只允许 `.qa-messages` 滚动，`.drawer-body` 必须 `overflow: hidden`，否则看建议时整个窗口会随消息上下移动。
 - **多轮历史只带最近几轮**：剧情问答与使用说明把最近 6 条消息经 `options.history` 传给后端（`lib/ai.js` 的 `buildRequest` 会截到最后 8 条、单条 4000 字），禁止把整章正文反复塞进历史。
+- **讨论记忆只存摘要**：剧情问答与使用说明在关闭抽屉、清空对话、切换作品时，把尚未记录的对话压缩成 3-5 条要点（场景 `discussion_summary`，纯文本），按作品存在 localStorage，最多保留 3 条；新对话只把摘要放进 `context.discussionSummaries`，不再重复携带旧对话原文。摘要按作品与能力隔离，生成期间切换作品只能写回原作品，禁止污染新作品。
 - **同一时刻只允许一个 AI 生成**：`assistantState.busy` 为真时再次触发要给出中文提示，不能静默返回。
 - **主题必须走变量**：颜色一律使用 `style.css` 的 CSS 变量；夜间覆盖只写在 `public/theme.css` 的 `html[data-theme="dark"]` 里，禁止在组件样式中硬编码只在浅色下成立的颜色。
 - **世界观层级必须按 parentId 建树**：默认只展开到大陆层，深层按需展开；筛选/搜索时保留命中项的祖先链，不能因为筛选把父子关系截断。层级树不分页，卡片与标签视图继续按每页 20 / 30 / 50 分页。
@@ -354,6 +355,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-27 | 1.11.2 | 改用 FreeMind `.mm` 源文件重建：2539 个节点、1155 条节点备注全部读取，导入 1068 条世界观（新增四海龙王、地府阴司、三十国机构、功法/法宝/规则）与 382 个具名角色；职位/规则/物品分别落到「其他 / 规则 / 物品」分类，备注并入实体描述 | `data/`（运行时数据，未提交） |
 | 2026-11-27 | 1.11.3 | 导入 6 个设定集：丹药 412、法宝 552、功法 658、妖兽 94、植物 186 条，统一挂在顶层「物品」下并按类型打标签；战力系统新增「战力」分类，11 个大境界各成一条。世界观工具栏新增标签筛选，分类切换时自动清空标签 | `public/views.js`、`public/views.css`、`server.js`、`AGENTS.md`、`data/`（运行时数据，未提交） |
 | 2026-11-28 | 1.12.0 | 关系图新增「角色网络」模式并设为默认：角色按一级势力力导向聚类、颜色分组、图例筛选，支持缩放/平移/拖动节点、点击角色看详情、点击连线编辑关系；原势力思维导图保留为「势力层级」模式 | `public/app.js`、`public/style.css`、`README.md` |
+| 2026-11-30 | 1.12.1 | 关系图新增「AI 识别关系」：基于角色卡、剧情大纲/章节摘要与势力归属生成关系候选（from/to/type/摘要/依据/强度），候选清单勾选确认后走 `relations/batch` 落库；与已有关系重复（不分方向）的候选自动标注并默认不选，姓名对不上或两端相同的候选直接剔除；上下文只带角色短字段与剧情摘要，避免几百角色时撑爆上下文 | `config/prompts.json`、`public/app.js`、`public/style.css`、`README.md` |
+| 2026-11-30 | 1.12.2 | AI 助手新增讨论记忆：剧情问答/使用说明在关闭抽屉、清空对话、切换作品时自动生成 3-5 条讨论摘要（`discussion_summary` 场景），按作品保存在 localStorage，最多保留最近 3 条；抽屉顶部可展开查看，后续提问只把摘要放进上下文，刷新页面后仍能继续上次结论 | `config/prompts.json`、`public/assistant.js`、`public/views.css`、`README.md` |
 
 ---
 
@@ -422,6 +425,10 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] 角色表单能选择境界与所属势力，保存后卡片与详情显示「大陆 > 宗门 > 分阁」路径
 - [ ] 「势力层级」模式默认显示作品根与大陆层，点击势力节点展开下级与角色，点角色打开详情
 - [ ] 角色之间的关系在层级图中以虚线连接，点击虚线能编辑关系
+- [ ] 关系图两种模式都能打开「AI 识别关系」，生成候选后需勾选确认才写入
+- [ ] AI 识别关系不会产生与已有关系重复（含反向）的记录，也不会写入不存在的角色姓名
+- [ ] 剧情问答/使用说明关闭抽屉或清空后会自动生成讨论摘要，抽屉顶部可查看，最多 3 条
+- [ ] 刷新页面后讨论摘要仍在，继续提问时能引用上次结论而不是要求重新粘贴
 
 ---
 
@@ -437,6 +444,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - 旧的 `renderLegacyTimeline` / `renderLegacyMindmap` 视图代码保留但不再挂载导航，后续清理时需一并删除对应 AI 入口。
 - `works/` 是单向导出副本，手改其中的 Markdown 不会回写 `data/`；章节正文仍以 `project.json` 为准。
 - 主题偏好保存在浏览器 localStorage，换浏览器或清缓存后回到默认白天模式。
+- 讨论摘要保存在浏览器 localStorage（按作品与能力隔离），换浏览器或清缓存后丢失；每个能力最多保留 3 条，超出后自动丢弃最旧的摘要。
 - 势力层级以 `parentId` 为准：修改上级后，下级条目的 `level` 数值不会级联重算（界面按树的实际深度显示），需要精确层级时应重新保存对应条目。
 - 关系图「展开全部」会一次渲染约 700 个节点，低配设备上滚动与缩放会变慢，日常应逐级展开。
 - 角色名单从设定文档导入时会过滤明显的职位 / 单位名（如「左队」「影卫」「关税」），但仍可能有少量非人物条目混入，需要在角色页手工清理。
