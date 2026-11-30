@@ -1117,7 +1117,35 @@ function relationTreeData() {
   return root;
 }
 
+let relationViewMode = 'network';
+let relationNetworkCache = { key: '', data: null };
+let relationGroupFilter = '';
+
+/** 关系图两种模式：角色关系网络（默认）与势力层级思维导图 */
 function renderRelations() {
+  if (relationViewMode === 'network') renderRelationNetwork();
+  else renderRelationHierarchy();
+}
+
+function relationModeSwitchHtml() {
+  return `<div class="segmented" id="relModeSwitch">
+    <button data-rel-mode="network" class="${relationViewMode === 'network' ? 'active' : ''}">关系网络</button>
+    <button data-rel-mode="hierarchy" class="${relationViewMode === 'hierarchy' ? 'active' : ''}">势力层级</button>
+  </div>`;
+}
+
+function bindRelationModeSwitch() {
+  $$('[data-rel-mode]', $('#tabRelations')).forEach((btn) => {
+    btn.onclick = () => {
+      if (relationViewMode === btn.dataset.relMode) return;
+      relationViewMode = btn.dataset.relMode;
+      relationGroupFilter = '';
+      renderRelations();
+    };
+  });
+}
+
+function renderRelationHierarchy() {
   const p = state.project;
   const chars = p.characters;
   // 关系图改成思维导图式：作品 → 大陆 → 势力层级 → 角色叶子
@@ -1229,6 +1257,7 @@ function renderRelations() {
         <p class="page-sub">按势力层级展开：点击势力看下级与角色，滚轮缩放、拖拽平移，点击角色看详情</p>
       </div>
       <div class="page-actions">
+        ${relationModeSwitchHtml()}
         <button class="btn btn-sm" id="relExpandAll">展开全部</button>
         <button class="btn btn-sm" id="relCollapseAll">收起全部</button>
         <button class="btn btn-primary" id="relAdd">新增关系</button>
@@ -1338,9 +1367,507 @@ function renderRelations() {
   }
 
   bindRelationGraph();
+  bindRelationModeSwitch();
 }
 
 let relationGraphDrag = null;
+
+/* ------------------------------ 关系网络（力导向） ------------------------------ */
+
+const REL_NETWORK_W = 1200;
+const REL_NETWORK_H = 760;
+const REL_GROUP_COLORS = [
+  '#d64545', '#3f8f4f', '#3d6bd6', '#e08a2e', '#8e5bd1', '#2b9a9a',
+  '#9a6b3f', '#c04f8a', '#6b8e23', '#555e7b', '#b05a2a', '#2f8fbf'
+];
+
+function relationGroupName(c) {
+  const world = state.project.world || [];
+  const byId = new Map(world.map((w) => [w.id, w]));
+  let w = (c.factionId && byId.get(c.factionId)) || (c.faction ? world.find((x) => x.name === c.faction) : null);
+  const seen = new Set();
+  while (w && w.parentId && byId.get(w.parentId) && !seen.has(w.id)) {
+    seen.add(w.id);
+    w = byId.get(w.parentId);
+  }
+  return w ? w.name : (c.factionPath && c.factionPath[0]) || c.faction || '未归属';
+}
+
+/**
+ * 角色关系网络：角色为节点，按一级势力分为不同颜色簇；
+ * 没有关系数据时也能通过簇的引力看出阵营归属，有关系时叠加连线。
+ */
+function buildRelationNetworkData() {
+  const p = state.project;
+  const chars = p.characters || [];
+  const relations = p.relations || [];
+  const key = `${p.id}|${p.updatedAt || ''}|${chars.length}|${relations.length}`;
+  if (relationNetworkCache.key === key && relationNetworkCache.data) return relationNetworkCache.data;
+
+  const groupMap = new Map();
+  chars.forEach((c) => {
+    const name = relationGroupName(c);
+    if (!groupMap.has(name)) groupMap.set(name, []);
+    groupMap.get(name).push(c);
+  });
+  const groups = [...groupMap.entries()]
+    .map(([name, list]) => ({ name, count: list.length, chars: list }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh'));
+  groups.forEach((g, i) => (g.color = REL_GROUP_COLORS[i % REL_GROUP_COLORS.length]));
+
+  const W = REL_NETWORK_W;
+  const H = REL_NETWORK_H;
+  const cx = W / 2;
+  const cy = H / 2;
+  const ring = Math.min(390, 140 + groups.length * 26);
+  groups.forEach((g, i) => {
+    const angle = (i / Math.max(1, groups.length)) * Math.PI * 2 - Math.PI / 2;
+    g.cx = cx + Math.cos(angle) * ring * 1.3;
+    g.cy = cy + Math.sin(angle) * ring * 0.62;
+  });
+  const groupByName = new Map(groups.map((g) => [g.name, g]));
+
+  const nodes = chars.map((c, i) => {
+    const group = groupByName.get(relationGroupName(c)) || groups[0];
+    const angle = i * 2.399963;
+    const seed = Math.sin(i * 12.9898) * 43758.5453;
+    const rad = 10 + 90 * (seed - Math.floor(seed));
+    return {
+      id: c.id,
+      name: c.name,
+      role: c.role || '',
+      faction: c.faction || '',
+      group: group ? group.name : '未归属',
+      color: group ? group.color : '#888',
+      x: (group ? group.cx : cx) + Math.cos(angle) * rad,
+      y: (group ? group.cy : cy) + Math.sin(angle) * rad * 0.8,
+      vx: 0,
+      vy: 0,
+      deg: 0,
+      r: 4.5
+    };
+  });
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+  const edges = relations
+    .map((r) => {
+      const a = nodeById.get(r.from);
+      const b = nodeById.get(r.to);
+      if (!a || !b) return null;
+      a.deg += 1;
+      b.deg += 1;
+      return { id: r.id, type: r.type || '', a, b };
+    })
+    .filter(Boolean);
+  nodes.forEach((n) => (n.r = 5.2 + Math.min(4.5, n.deg * 1.2)));
+
+  // 简化力导向：节点互斥 + 势力簇引力 + 轻微向心，迭代后固定下来
+  const REP = 1500;
+  const DAMP = 0.82;
+  const TICKS = 280;
+  for (let t = 0; t < TICKS; t++) {
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      let fx = 0;
+      let fy = 0;
+      for (let j = 0; j < nodes.length; j++) {
+        if (i === j) continue;
+        const b = nodes[j];
+        let dx = a.x - b.x;
+        let dy = a.y - b.y;
+        let d2 = dx * dx + dy * dy;
+        if (d2 > 90000) continue;
+        if (d2 < 1) {
+          dx = (i - j) * 0.1 + 0.1;
+          dy = 0.1;
+          d2 = 1;
+        }
+        const d = Math.sqrt(d2);
+        const f = REP / d2;
+        fx += (dx / d) * f;
+        fy += (dy / d) * f;
+      }
+      const g = groupByName.get(a.group);
+      if (g) {
+        fx += (g.cx - a.x) * 0.02;
+        fy += (g.cy - a.y) * 0.02;
+      }
+      fx += (cx - a.x) * 0.0006;
+      fy += (cy - a.y) * 0.0006;
+      a.vx = (a.vx + fx) * DAMP;
+      a.vy = (a.vy + fy) * DAMP;
+      const speed = Math.hypot(a.vx, a.vy);
+      if (speed > 16) {
+        a.vx = (a.vx / speed) * 16;
+        a.vy = (a.vy / speed) * 16;
+      }
+      a.x += a.vx;
+      a.y += a.vy;
+    }
+  }
+
+  // 按实际包围盒缩放到画布内
+  const xs = nodes.map((n) => n.x);
+  const ys = nodes.map((n) => n.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanX = Math.max(1, maxX - minX);
+  const spanY = Math.max(1, maxY - minY);
+  const pad = 70;
+  const fit = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY);
+  const offsetX = (W - spanX * fit) / 2;
+  const offsetY = (H - spanY * fit) / 2;
+  nodes.forEach((n) => {
+    n.x = offsetX + (n.x - minX) * fit;
+    n.y = offsetY + (n.y - minY) * fit;
+  });
+  groups.forEach((g) => {
+    const list = nodes.filter((n) => n.group === g.name);
+    g.x = list.reduce((s, n) => s + n.x, 0) / Math.max(1, list.length);
+    g.y = list.reduce((s, n) => s + n.y, 0) / Math.max(1, list.length);
+  });
+
+  const data = { nodes, edges, groups, nodeById, width: W, height: H };
+  relationNetworkCache = { key, data };
+  return data;
+}
+
+function renderRelationNetwork() {
+  const p = state.project;
+  const chars = p.characters || [];
+  const nameOf = (id) => (chars.find((c) => c.id === id) || {}).name || '未知';
+
+  if (!chars.length) {
+    $('#tabRelations').innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">人物关系</h1>
+          <p class="page-sub">按势力聚类的角色网络：颜色代表所属势力</p>
+        </div>
+        <div class="page-actions">
+          ${relationModeSwitchHtml()}
+          <button class="btn btn-primary" id="relAdd">新增关系</button>
+        </div>
+      </div>
+      <div class="empty">还没有角色，无法绘制关系图</div>`;
+    $('#relAdd').onclick = () => openRelationForm();
+    bindRelationModeSwitch();
+    return;
+  }
+
+  const data = buildRelationNetworkData();
+  if (relationGroupFilter && !data.groups.some((g) => g.name === relationGroupFilter)) {
+    relationGroupFilter = '';
+  }
+  const filter = relationGroupFilter;
+
+  const groupLabels = data.groups
+    .map(
+      (g) =>
+        `<text class="rn-group-label" x="${g.x}" y="${g.y}" fill="${g.color}" text-anchor="middle">${h(
+          truncate(g.name, 12)
+        )} · ${g.count}</text>`
+    )
+    .join('');
+
+  const edgesHtml = data.edges
+    .map((e) => {
+      const dim = filter && e.a.group !== filter && e.b.group !== filter ? ' dim' : '';
+      const active = state.selectedRelationId === e.id ? ' active' : '';
+      return `<g class="rn-edge${dim}${active}" data-rn-rel="${e.id}">
+        <line x1="${e.a.x}" y1="${e.a.y}" x2="${e.b.x}" y2="${e.b.y}" />
+        ${e.type ? `<text x="${(e.a.x + e.b.x) / 2}" y="${(e.a.y + e.b.y) / 2 - 4}" text-anchor="middle">${h(e.type)}</text>` : ''}
+        <title>${h(e.a.name)} → ${h(e.b.name)}${e.type ? ' · ' + h(e.type) : ''}</title>
+      </g>`;
+    })
+    .join('');
+
+  const nodesHtml = data.nodes
+    .map((n) => {
+      const dim = filter && n.group !== filter ? ' dim' : '';
+      return `<g class="rn-node${dim}" data-rn-char="${n.id}" transform="translate(${n.x},${n.y})">
+        <circle r="${n.r}" fill="${n.color}" />
+        <text class="rn-label" x="${n.r + 3}" y="3">${h(truncate(n.name, 9))}</text>
+        <title>${h(n.name)} · ${h(n.group)}${n.role ? ' · ' + h(n.role) : ''}</title>
+      </g>`;
+    })
+    .join('');
+
+  const legend = `<div class="rn-legend" id="rnLegend">
+    <button class="rn-legend-item ${!filter ? 'active' : ''}" data-rn-group="">全部势力</button>
+    ${data.groups
+      .map(
+        (g) =>
+          `<button class="rn-legend-item ${filter === g.name ? 'active' : ''}" data-rn-group="${h(g.name)}">
+            <i style="background:${g.color}"></i><span>${h(truncate(g.name, 10))}</span><em>${g.count}</em>
+          </button>`
+      )
+      .join('')}
+  </div>`;
+
+  const svg = `<svg id="relSvg" viewBox="0 0 ${data.width} ${data.height}" preserveAspectRatio="xMidYMid meet"
+      data-scale="1" data-tx="0" data-ty="0">
+      <g id="relCanvas">
+        <g class="rn-group-labels">${groupLabels}</g>
+        <g class="rn-edges">${edgesHtml}</g>
+        <g class="rn-nodes">${nodesHtml}</g>
+      </g>
+    </svg>
+    <div class="mindmap-hint">滚轮缩放 · 拖拽平移 · 拖动节点调整位置 · 点击角色看详情 · 颜色代表势力</div>`;
+
+  const rel = p.relations.find((r) => r.id === state.selectedRelationId);
+  const detail = rel
+    ? `<div class="panel" style="margin-top:14px">
+        <div class="panel-title">
+          <span>${h(nameOf(rel.from))} → ${h(nameOf(rel.to))} · ${h(rel.type)}</span>
+          <button class="btn btn-sm" id="relEdit">编辑</button>
+        </div>
+        <p style="font-size:13px;color:#6b7280;margin:0 0 12px">${h(rel.description || '暂无关系描述')}</p>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-sm btn-ai" id="relCp">AI 设计感情线</button>
+          <button class="btn btn-sm btn-ai" id="relAdvice">AI 关系合理化建议</button>
+          <button class="btn btn-sm btn-ai" id="relTriangle">AI 多角恋拉扯</button>
+        </div>
+      </div>`
+    : `<p class="hint" style="margin-top:10px">点击角色看详情；有关系时点击连线可编辑。左侧列表选中后可查看详情与 AI 建议</p>`;
+
+  $('#tabRelations').innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">人物关系</h1>
+        <p class="page-sub">${chars.length} 个角色 · ${data.groups.length} 个势力群 · ${p.relations.length} 条关系；颜色代表所属势力</p>
+      </div>
+      <div class="page-actions">
+        ${relationModeSwitchHtml()}
+        <button class="btn btn-sm" id="relRelayout">重新布局</button>
+        <button class="btn btn-primary" id="relAdd">新增关系</button>
+      </div>
+    </div>
+    <div class="rel-network-layout">
+      <div class="graph-wrap rel-network-wrap">${svg}</div>
+      ${legend}
+      ${detail}
+      <div class="panel" style="margin-top:14px">
+        <div class="panel-title">关系列表</div>
+        <div class="rel-list">
+          ${
+            p.relations.length
+              ? p.relations
+                  .map(
+                    (r) => `
+              <div class="rel-item ${state.selectedRelationId === r.id ? 'active' : ''}" data-sel="${r.id}">
+                <div class="rel-item-main">
+                  <div class="pair">${h(nameOf(r.from))} → ${h(nameOf(r.to))}</div>
+                  <div class="type">${h(r.type || '')}</div>
+                </div>
+                <button class="btn btn-sm btn-ghost rel-del" data-rel-edit="${r.id}">编辑</button>
+                <button class="btn btn-sm btn-ghost rel-del" data-rel-del="${r.id}">删除</button>
+              </div>`
+                  )
+                  .join('')
+              : '<p class="hint">还没有关系记录</p>'
+          }
+        </div>
+      </div>
+    </div>`;
+
+  $('#relAdd').onclick = () => openRelationForm();
+  $('#relRelayout').onclick = () => {
+    relationNetworkCache = { key: '', data: null };
+    renderRelationNetwork();
+  };
+  $$('[data-sel]', $('#tabRelations')).forEach((el) => {
+    el.onclick = () => {
+      state.selectedRelationId = el.dataset.sel;
+      renderRelationNetwork();
+    };
+  });
+  $$('[data-rel-edit]', $('#tabRelations')).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const item = state.project.relations.find((r) => r.id === b.dataset.relEdit);
+      if (item) openRelationForm(item);
+    };
+  });
+  $$('[data-rel-del]', $('#tabRelations')).forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      const item = state.project.relations.find((r) => r.id === b.dataset.relDel);
+      if (!item) return;
+      if (!(await confirmDialog('确定删除这条人物关系？', '删除'))) return;
+      try {
+        await api(`/api/projects/${state.project.id}/relations/${item.id}`, 'DELETE');
+        state.project.relations = state.project.relations.filter((r) => r.id !== item.id);
+        if (state.selectedRelationId === item.id) state.selectedRelationId = null;
+        renderRelationNetwork();
+        toast('已删除关系', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    };
+  });
+  $$('[data-rn-group]', $('#tabRelations')).forEach((btn) => {
+    btn.onclick = () => {
+      relationGroupFilter = btn.dataset.rnGroup;
+      renderRelationNetwork();
+    };
+  });
+  $$('.rn-node', $('#tabRelations')).forEach((el) => {
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      const c = state.project.characters.find((x) => x.id === el.dataset.rnChar);
+      if (c) openCharacterDetail(c);
+    };
+  });
+  $$('.rn-edge', $('#tabRelations')).forEach((el) => {
+    el.onclick = () => {
+      const target = state.project.relations.find((r) => r.id === el.dataset.rnRel);
+      if (target) openRelationForm(target);
+    };
+  });
+
+  if (rel) {
+    $('#relEdit').onclick = () => openRelationForm(rel);
+    $('#relCp').onclick = () => aiCpDesign(rel);
+    $('#relAdvice').onclick = () => aiRelationAdvice(rel);
+    $('#relTriangle').onclick = () => aiLoveTriangle(rel);
+  }
+
+  bindRelationModeSwitch();
+  bindRelationNetworkGraph(data);
+}
+
+let relationNetworkDragHandler = null;
+let relationNetworkUpHandler = null;
+
+function bindRelationNetworkGraph(data) {
+  const svg = $('#relSvg');
+  const canvas = $('#relCanvas');
+  if (!svg || !canvas) return;
+  const W = data.width;
+  const H = data.height;
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let panning = false;
+  let dragNode = null;
+  let dragEl = null;
+  let moved = false;
+  let lastX = 0;
+  let lastY = 0;
+  const apply = () => canvas.setAttribute('transform', `translate(${tx},${ty}) scale(${scale})`);
+  apply();
+
+  const toViewBox = (clientX, clientY) => {
+    const rect = svg.getBoundingClientRect();
+    const k = Math.min(rect.width / W, rect.height / H) || 1;
+    return {
+      x: (clientX - rect.left - (rect.width - W * k) / 2) / k,
+      y: (clientY - rect.top - (rect.height - H * k) / 2) / k,
+      k
+    };
+  };
+
+  const updateEdges = () => {
+    data.edges.forEach((e) => {
+      const g = svg.querySelector(`.rn-edge[data-rn-rel="${e.id}"]`);
+      if (!g) return;
+      const line = g.querySelector('line');
+      if (line) {
+        line.setAttribute('x1', e.a.x);
+        line.setAttribute('y1', e.a.y);
+        line.setAttribute('x2', e.b.x);
+        line.setAttribute('y2', e.b.y);
+      }
+      const text = g.querySelector('text');
+      if (text) {
+        text.setAttribute('x', (e.a.x + e.b.x) / 2);
+        text.setAttribute('y', (e.a.y + e.b.y) / 2 - 4);
+      }
+    });
+  };
+
+  svg.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const p = toViewBox(e.clientX, e.clientY);
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const next = Math.min(3, Math.max(0.3, scale * factor));
+      tx = p.x - (p.x - tx) * (next / scale);
+      ty = p.y - (p.y - ty) * (next / scale);
+      scale = next;
+      apply();
+    },
+    { passive: false }
+  );
+
+  svg.style.cursor = 'grab';
+  svg.addEventListener('mousedown', (e) => {
+    const node = e.target.closest('.rn-node');
+    if (node) {
+      dragNode = data.nodeById.get(node.dataset.rnChar);
+      dragEl = node;
+      moved = false;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      svg.style.cursor = 'grabbing';
+      e.preventDefault();
+      return;
+    }
+    if (e.target.closest('.rn-edge')) return;
+    panning = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    svg.style.cursor = 'grabbing';
+  });
+
+  if (relationNetworkDragHandler) window.removeEventListener('mousemove', relationNetworkDragHandler);
+  relationNetworkDragHandler = (e) => {
+    if (dragNode) {
+      const p = toViewBox(e.clientX, e.clientY);
+      dragNode.x = (p.x - tx) / scale;
+      dragNode.y = (p.y - ty) / scale;
+      if (dragEl) dragEl.setAttribute('transform', `translate(${dragNode.x},${dragNode.y})`);
+      updateEdges();
+      moved = true;
+      return;
+    }
+    if (!panning) return;
+    const p = toViewBox(lastX, lastY);
+    tx += (e.clientX - lastX) / p.k;
+    ty += (e.clientY - lastY) / p.k;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    apply();
+  };
+  window.addEventListener('mousemove', relationNetworkDragHandler);
+  if (relationNetworkUpHandler) window.removeEventListener('mouseup', relationNetworkUpHandler);
+  relationNetworkUpHandler = () => {
+    if (!panning && !dragNode) return;
+    panning = false;
+    dragNode = null;
+    dragEl = null;
+    svg.style.cursor = 'grab';
+  };
+  window.addEventListener('mouseup', relationNetworkUpHandler);
+
+  // 拖动结束时不要触发角色详情
+  $$('.rn-node', svg).forEach((el) => {
+    el.addEventListener(
+      'click',
+      (e) => {
+        if (moved) {
+          e.stopPropagation();
+          moved = false;
+        }
+      },
+      true
+    );
+  });
+}
 
 /** 关系图缩放与平移：与大纲导图同一套操作习惯，方便在层级大树上移动 */
 function bindRelationGraph() {

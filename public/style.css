@@ -711,3 +711,81 @@ button { cursor: pointer; }
   cursor: pointer;
 }
 .rt-rel:hover, .rt-rel.active { stroke: var(--primary); stroke-width: 2.2; }
+
+/* ---------------- 角色关系网络 ---------------- */
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--panel);
+}
+.segmented button {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.segmented button + button { border-left: 1px solid var(--border); }
+.segmented button.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.rel-network-wrap { min-height: 560px; }
+.rn-node { cursor: grab; }
+.rn-node circle { stroke: #fff; stroke-width: 1; }
+.rn-node:hover circle { stroke: var(--primary); stroke-width: 2; }
+.rn-node.dim { opacity: .12; }
+.rn-label { font-size: 8px; fill: var(--text-2); pointer-events: none; }
+.rn-node:hover .rn-label { fill: var(--text-1); font-weight: 600; }
+.rn-group-label { font-size: 13px; font-weight: 600; opacity: .45; pointer-events: none; }
+.rn-edge line { stroke: var(--text-3); stroke-width: 1; opacity: .55; }
+.rn-edge text { font-size: 9px; fill: var(--text-3); pointer-events: none; }
+.rn-edge:hover line, .rn-edge.active line { stroke: var(--primary); stroke-width: 2; opacity: 1; }
+.rn-edge.dim { opacity: .08; }
+.rn-legend {
+  position: absolute;
+  right: 12px;
+  bottom: 44px;
+  max-height: 240px;
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-shadow: var(--shadow-sm, 0 2px 8px rgba(0,0,0,.06));
+}
+.rn-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rn-legend-item:hover { background: var(--panel-soft); }
+.rn-legend-item.active { color: var(--primary); font-weight: 600; }
+.rn-legend-item i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.rn-legend-item em { margin-left: auto; font-style: normal; color: var(--text-3); font-size: 10px; }
+
+.rel-network-layout { display: block; }
+.rn-label { font-size: 10px; }
+
+.rn-legend {
+  position: static;
+  margin-top: 8px;
+  max-height: none;
+  overflow: visible;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.rn-label { font-size: 11px; }
