@@ -375,6 +375,7 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-12-01 | 1.14.0 | 剧情问答与系统操作融合：删除独立「系统操作」标签，剧情问答直接走 `/api/ai/agent`，同一个对话里既能查数据回答问题，也能提出增删改清单；讨论摘要随请求带给 agent；模型不支持 function calling 时自动退回普通剧情问答；新增 `get_character`、`get_world_entry` 只读工具，作品索引补充地图数量 | `public/assistant.js`、`public/index.html`、`server.js`、`lib/agent-tools.js`、`config/prompts.json`、`README.md` |
 | 2026-12-09 | 1.14.1 | 写作页分卷体验：新建分卷后自动滚动到新分卷并短暂高亮，空卷显示「新建第一章」按钮；分卷头的「+ 章节 / 改名 / 删除」改为始终可见的按钮，删除仍有二次确认 | `public/views.js`、`public/views.css`、`README.md` |
 | 2026-12-09 | 1.14.2 | 明确「未分卷」是虚拟分组：分卷头增加「?」说明按钮与悬停提示，说明它不能直接删除；把章节归入其他分卷或删除章节后自动消失 | `public/views.js`、`AGENTS.md` |
+| 2026-12-11 | 1.15.0 | 仓库转为公开并补齐文档：重写 README（界面截图、使用方法、AI 配置、局域网 / PM2 / Docker 部署与安全提示），新增 `docs/images` 截图与 Docker 部署文件；确认 `config/ai-config.json` 未跟踪、不在历史中 | `README.md`、`docs/images/*`、`Dockerfile`、`docker-compose.yml`、`.dockerignore`、`AGENTS.md` |
 
 ---
 

@@ -6,7 +6,7 @@
 - 原生 HTML / CSS / JavaScript + Express，无构建步骤，`npm install && npm start` 即可运行。
 - 仓库地址：<https://github.com/writeer/novel-story-tool>
 
-> 本文截图使用内置示例作品「生死簿上无名之人」，仅用于演示界面，不包含个人创作数据。
+> 本文截图主要使用内置示例作品「生死簿上无名之人」演示界面；项目列表截图会显示本机已有作品的名称与一句话简介。
 
 ![写作工作台](docs/images/03-writing.jpg)
 
