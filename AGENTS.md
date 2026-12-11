@@ -29,7 +29,8 @@ novel-story-tool/
 ├── 启动小说工具.ps1        # 双击快捷方式的入口：启服务 + 开浏览器（桌面快捷方式指向它）
 ├── lib/
 │   ├── store.js            # 本地 JSON 存储层（项目 / 角色 / 关系 / 大纲 / 章节 / 世界观 / 历史）
-│   └── ai.js               # AI 底层：配置读写、callAI、流式、错误翻译、JSON 解析
+│   ├── agent-tools.js      # AI 助手工具层：工具定义、作品索引、只读执行、写操作提案解析
+│   └── ai.js               # AI 底层：配置读写、callAI、流式、工具调用、错误翻译、JSON 解析
 ├── config/
 │   ├── ai-config.json      # 本地密钥（git 忽略，首次启动自动生成）
 │   ├── ai-config.example.json
@@ -86,7 +87,11 @@ novel-story-tool/
   ],
   "chapters": [
     { "id": "chap-xxxx", "title": "", "chapter": 1, "volumeId": "vol-xxxx | null",
-      "content": "", "summary": "", "status": "draft", "wordCount": 0, "updatedAt": "" }
+      "content": "", "summary": "", "status": "draft", "wordCount": 0, "updatedAt": "",
+      "typoMarks": [
+        { "id": "typo-xxxx", "original": "", "suggestion": "", "kind": "typo",
+          "reason": "", "occurrence": 1, "status": "open|applied|ignored" }
+      ] }
   ],
   "world": [
     { "id": "world-xxxx", "name": "", "category": "地理|势力|历史|规则|战力|物品|其他",
@@ -114,6 +119,8 @@ novel-story-tool/
 - 每本大纲的 `nodes` 独立存储，节点按 `chapter`（或序号）排序，缺省时追加到该大纲末尾。
 - `chapters` 与剧情大纲通过 `chapter` 序号关联：写作时按当前章节号筛选「本章大纲」。
 - 章节按分卷组织：`volumes` 独立存储，章节用 `volumeId` 归属；`volumeId` 为空归入「未分卷」。删除分卷只把章节移回未分卷，不删正文。章节排序 = 分卷 `order` → 章节号。
+- 「未分卷」是前端虚拟分组，不是真实分卷，不能删除；把章节归入其他分卷或删除章节后，这个分组会自动消失。分卷头提供「?」说明与悬停提示，避免误解。
+- `chapter.typoMarks` 存错别字标记：只存原文片段 `original`、第几次出现 `occurrence`、建议 `suggestion` 与状态，不存字符 offset；正文改动后由前端重新定位，找不到即标记失效。
 - 地图坐标（`regions` / `markers`）统一用**百分比 0-100** 存储，换底图尺寸或缩放时标记不会错位。底图文件存 `data/<项目ID>/map-<地图ID>.<ext>`，`project.json` 只存文件名与 `imageVersion`（用于突破浏览器缓存）。
 - 世界观条目用 `parentId` 表达上级（`parent` 只存上级名称，供展示与导出；`level` 供排序与默认展开）。同名势力可能出现在不同上级下（多个国家都有「度支司」），因此**禁止只按名称建树或反查上级**；只有 `parentId` 缺失的旧数据才回退按 `parent` 名称匹配。
 - 角色用 `factionId` 精确归属到世界观条目，`factionPath` 是从大陆到直属势力的名称链（如 `五宗三阁一斋 > 丹鼎宗 > 丹火阁`），用于分组标题、搜索与关系图。`faction` 只存直属势力名称，不能代替 `factionId` 做关联。
@@ -173,6 +180,8 @@ AI：
 | POST | `/api/ai/test` | 连接测试 |
 | POST | `/api/ai/generate` | 非流式生成 |
 | POST | `/api/ai/generate/stream` | 流式生成（SSE） |
+| POST | `/api/ai/agent` | 助手工具调用：只读自动执行，写操作只返回 proposals |
+| GET | `/api/ai/agent/index` | 工具清单与当前作品索引（不触发模型） |
 | GET | `/api/ai/history` | 生成历史（最近 100 条） |
 | GET/PUT | `/api/ai/prompts` | 读取/保存提示词模板 |
 
@@ -193,9 +202,9 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 `cp_design`、`relation_advice`、`relation_detect`、`love_triangle`、
 `chapter_expand`、`chapter_continue`、`chapter_polish`、`trope_generate`、`foreshadow`、
 `fragment_sort`、`consistency_check`、`outline_polish`、`timeline_continue`、
-`plot_qa`、`app_help`、`proofread`、`plot_revise`、`map_analyze`、`discussion_summary`。
+`plot_qa`、`app_help`、`proofread`、`plot_revise`、`map_analyze`、`discussion_summary`、`agent_ops`、`typo_scan`。
 
-`plot_qa`、`app_help`、`proofread`、`discussion_summary` 是**纯文本场景**，不套 JSON 约束（前端传 `options.plainText: true`，后端 `buildSystemPrompt` 会跳过 schema 追加）；其余场景一律输出 JSON。
+`plot_qa`、`app_help`、`proofread`、`discussion_summary`、`agent_ops` 是**纯文本场景**，不套 JSON 约束（前端传 `options.plainText: true`，后端 `buildSystemPrompt` 会跳过 schema 追加）；其余场景一律输出 JSON。
 
 `map_analyze` 支持图像输入：前端把底图缩到 1024px 后以 dataURL 放进 `options.images`，后端按 OpenAI 多模态格式组装 `messages[].content`。模型不支持图像时前端会自动退回纯文字分析并提示用户。上传底图后前端会自动跑一次识图分析（结果仍需勾选确认），模型返回的 `factions` / `regions` / `markers` 带 0-100 百分比坐标，确认后可写入地图并同步生成世界观条目。
 
@@ -240,9 +249,13 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - **写作按分卷组织**：章节必须通过 `volumeId` 归属分卷（可为空 = 未分卷）；新增章节一律走章节接口并带 `volumeId`，禁止在章节对象里写死卷名字符串。
 - **AI 改写正文必须走统一入口**：续写 / 扩写 / 润色分别用 `chapter_continue`、`chapter_expand`、`chapter_polish` 场景，结果统一经 `applyEditorContent()` 写回并立即保存，禁止绕过编辑器直接改 `project.json`。
 - **地图坐标只用百分比**：新增区域/据点一律存 0-100 的相对坐标，禁止存像素；底图文件由后端管理，前端只通过 `/maps/:mid/image` 读取。上传底图后自动识图的结果必须经过勾选确认才写入；AI 坐标要夹紧到 0-100 并保证矩形落在图内；同步世界观按名称去重。
-- **AI 助手是抽屉不是视图**：`assistant.js` 管理 `#aiDrawer`，五种能力（剧情问答、使用说明、改正文、查错别字、分析地图）共用 `assistantState`，每种能力独立线程 `threads[mode]`，避免校对/改写的长文污染剧情问答上下文；异步回调结束前 DOM 可能已被切标签或关闭，所有 `finally` 里的 DOM 操作必须判空。布局上只允许 `.qa-messages` 滚动，`.drawer-body` 必须 `overflow: hidden`，否则看建议时整个窗口会随消息上下移动。
-- **多轮历史只带最近几轮**：剧情问答与使用说明把最近 6 条消息经 `options.history` 传给后端（`lib/ai.js` 的 `buildRequest` 会截到最后 8 条、单条 4000 字），禁止把整章正文反复塞进历史。
-- **讨论记忆只存摘要**：剧情问答与使用说明在关闭抽屉、清空对话、切换作品时，把尚未记录的对话压缩成 3-5 条要点（场景 `discussion_summary`，纯文本），按作品存在 localStorage，最多保留 3 条；新对话只把摘要放进 `context.discussionSummaries`，不再重复携带旧对话原文。摘要按作品与能力隔离，生成期间切换作品只能写回原作品，禁止污染新作品。
+- **AI 助手是抽屉不是视图**：`assistant.js` 管理 `#aiDrawer`，五种能力（剧情问答、使用说明、改正文、查错别字、分析地图）共用 `assistantState`，每种能力独立线程 `threads[mode]`，避免校对/改写的长文污染剧情问答上下文；剧情问答同时承载系统操作（工具调用），不再单设「系统操作」标签。异步回调结束前 DOM 可能已被切标签或关闭，所有 `finally` 里的 DOM 操作必须判空。布局上只允许 `.qa-messages` 滚动，`.drawer-body` 必须 `overflow: hidden`，否则看建议时整个窗口会随消息上下移动。
+- **多轮历史只带最近几轮**：使用说明把最近 6 条消息经 `options.history` 传给后端（`lib/ai.js` 的 `buildRequest` 会截到最后 8 条、单条 4000 字）；剧情问答改用 `/api/ai/agent`，同样只带最近 6 条纯文本消息，工具轨迹由服务端在单次请求内维护。禁止把整章正文反复塞进历史。
+- **讨论记忆以摘要为主**：剧情问答与使用说明在关闭抽屉、清空对话、切换作品时，把尚未记录的对话压缩成 3-5 条要点（场景 `discussion_summary`，纯文本），按作品存在 localStorage，最多保留 3 条；新对话只把摘要放进 `context.discussionSummaries`，不再重复携带旧对话原文。另外缓存最近 30 条原文，刷新页面后恢复近期上下文；长对话累积 3 轮自动摘要，抽屉顶部提供「记录本次讨论」按钮。关闭抽屉时要对所有对话能力分别记录，不能只摘要当前标签。摘要按作品与能力隔离，生成期间切换作品只能写回原作品，禁止污染新作品。
+- **AI 操作必须走「只读自动 + 写操作确认」**：`/api/ai/agent` 只执行 `READ_TOOLS`；写工具一律转成 proposals 返回，禁止服务端直接落库。写操作由前端勾选确认后调用现有 CRUD 路由，执行前先 `WritingView.flushAsync()`，删除类默认不选并二次确认。
+- **工具与字段白名单分开**：工具定义、作品索引、只读执行与提案解析集中在 `lib/agent-tools.js`；落库仍由 `server.js` 的现有路由校验，不允许在工具层绕过白名单。
+- **错别字标记只存片段与出现次序**：`chapter.typoMarks` 不存 offset，用 `original + occurrence` 在当前正文里定位；正文改动后找不到的标记显示失效，不能画到错误位置。采用建议必须走章节 PUT 并同步正文与标记，禁止前端直接改 `project.json`。
+- **编辑器高亮用镜像层**：正文仍是 textarea，高亮由底层 `.editor-mirror` 渲染，二者字体、行高、内边距、换行必须一致；监听 textarea 滚动同步镜像，按实测滚动条宽度补偿右内边距。
 - **同一时刻只允许一个 AI 生成**：`assistantState.busy` 为真时再次触发要给出中文提示，不能静默返回。
 - **主题必须走变量**：颜色一律使用 `style.css` 的 CSS 变量；夜间覆盖只写在 `public/theme.css` 的 `html[data-theme="dark"]` 里，禁止在组件样式中硬编码只在浅色下成立的颜色。
 - **世界观层级必须按 parentId 建树**：默认只展开到大陆层，深层按需展开；筛选/搜索时保留命中项的祖先链，不能因为筛选把父子关系截断。层级树不分页，卡片与标签视图继续按每页 20 / 30 / 50 分页。
@@ -357,6 +370,11 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 | 2026-11-28 | 1.12.0 | 关系图新增「角色网络」模式并设为默认：角色按一级势力力导向聚类、颜色分组、图例筛选，支持缩放/平移/拖动节点、点击角色看详情、点击连线编辑关系；原势力思维导图保留为「势力层级」模式 | `public/app.js`、`public/style.css`、`README.md` |
 | 2026-11-30 | 1.12.1 | 关系图新增「AI 识别关系」：基于角色卡、剧情大纲/章节摘要与势力归属生成关系候选（from/to/type/摘要/依据/强度），候选清单勾选确认后走 `relations/batch` 落库；与已有关系重复（不分方向）的候选自动标注并默认不选，姓名对不上或两端相同的候选直接剔除；上下文只带角色短字段与剧情摘要，避免几百角色时撑爆上下文 | `config/prompts.json`、`public/app.js`、`public/style.css`、`README.md` |
 | 2026-11-30 | 1.12.2 | AI 助手新增讨论记忆：剧情问答/使用说明在关闭抽屉、清空对话、切换作品时自动生成 3-5 条讨论摘要（`discussion_summary` 场景），按作品保存在 localStorage，最多保留最近 3 条；抽屉顶部可展开查看，后续提问只把摘要放进上下文，刷新页面后仍能继续上次结论 | `config/prompts.json`、`public/assistant.js`、`public/views.css`、`README.md` |
+| 2026-12-01 | 1.13.0 | AI 助手新增「系统操作」模式：后端 `/api/ai/agent` 用 function calling 循环执行只读工具（作品索引、搜索、角色/关系/大纲/章节/世界观查询），写工具只返回 proposals；前端勾选确认后调用现有 CRUD 落库。新增「工具与索引」弹窗。写作页新增错别字行内高亮：`typo_scan` 返回原文片段，`chapter.typoMarks` 持久化，textarea 镜像层高亮，支持定位/采用/忽略/清除 | `lib/ai.js`、`lib/agent-tools.js`、`server.js`、`lib/store.js`、`config/prompts.json`、`public/assistant.js`、`public/views.js`、`public/views.css`、`public/style.css`、`public/theme.css`、`README.md` |
+| 2026-12-01 | 1.13.1 | 修复讨论记忆「看起来没运行」：关闭抽屉时对所有对话能力统一记录摘要（原来只记录当前标签）；额外缓存最近 30 条对话原文，刷新页面后可恢复近期上下文；长对话累积 3 轮自动摘要；抽屉顶部显示「本次讨论尚未记录」并提供「记录本次讨论」按钮，记录完成后即时刷新状态 | `public/assistant.js`、`public/views.css`、`AGENTS.md`、`README.md` |
+| 2026-12-01 | 1.14.0 | 剧情问答与系统操作融合：删除独立「系统操作」标签，剧情问答直接走 `/api/ai/agent`，同一个对话里既能查数据回答问题，也能提出增删改清单；讨论摘要随请求带给 agent；模型不支持 function calling 时自动退回普通剧情问答；新增 `get_character`、`get_world_entry` 只读工具，作品索引补充地图数量 | `public/assistant.js`、`public/index.html`、`server.js`、`lib/agent-tools.js`、`config/prompts.json`、`README.md` |
+| 2026-12-09 | 1.14.1 | 写作页分卷体验：新建分卷后自动滚动到新分卷并短暂高亮，空卷显示「新建第一章」按钮；分卷头的「+ 章节 / 改名 / 删除」改为始终可见的按钮，删除仍有二次确认 | `public/views.js`、`public/views.css`、`README.md` |
+| 2026-12-09 | 1.14.2 | 明确「未分卷」是虚拟分组：分卷头增加「?」说明按钮与悬停提示，说明它不能直接删除；把章节归入其他分卷或删除章节后自动消失 | `public/views.js`、`AGENTS.md` |
 
 ---
 
@@ -387,6 +405,8 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] 角色搜索能按姓名/性格/背景过滤，无匹配时有空态提示且输入框不丢焦点
 - [ ] 切换夜间模式后刷新页面仍为夜间，且写作页、导图、弹窗无白底残留
 - [ ] 写作页可新建分卷、折叠分卷、在指定卷内新建章节，章节可改所属分卷
+- [ ] 新建分卷后列表自动滚动到新分卷并短暂高亮，空卷可直接点「新建第一章」
+- [ ] 分卷头的「+ 章节 / 改名 / 删除」始终可见，改名与删除有明确反馈
 - [ ] 删除分卷后卷内章节回到「未分卷」且正文不丢
 - [ ] 章节正文的 AI 续写会追加到末尾，扩写/润色结果写回编辑器并立即保存
 - [ ] 大纲导图中节点、章节分组、根节点点击后都能打开对应编辑表单
@@ -429,6 +449,17 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - [ ] AI 识别关系不会产生与已有关系重复（含反向）的记录，也不会写入不存在的角色姓名
 - [ ] 剧情问答/使用说明关闭抽屉或清空后会自动生成讨论摘要，抽屉顶部可查看，最多 3 条
 - [ ] 刷新页面后讨论摘要仍在，继续提问时能引用上次结论而不是要求重新粘贴
+- [ ] 刷新页面后最近 30 条对话原文仍可恢复，不会立刻「不记得上一轮」
+- [ ] 抽屉顶部能显示「本次讨论尚未记录」，点「记录本次讨论」后立即变为已记录
+- [ ] 在剧情问答里聊过之后切到其他标签再关闭抽屉，重新打开仍能看到该段摘要
+- [ ] 剧情问答能自动执行只读查询（列出章节大纲、搜索角色），不弹出写操作清单
+- [ ] 剧情问答与系统操作已合并为一个模式，不再出现独立「系统操作」标签
+- [ ] 要求新增/修改/删除时只生成操作清单，取消后 `project.json` 不变；勾选执行后数据正确落库
+- [ ] 同一批操作里「先建角色再建关系」能按顺序解析姓名并成功写入
+- [ ] 删除最后一本大纲被拒绝；删除角色提示关联关系一并删除；删除分卷提示章节回到未分卷
+- [ ] 「工具与索引」弹窗能显示读/写工具与当前作品数量统计，夜间模式对比度正常
+- [ ] 写作页「错字检查」能返回预览、标记后正文出现行内高亮，刷新后标记仍在
+- [ ] 错字标记可定位选中、采用后正文与标记同时保存；正文改动后失效标记有明确提示
 
 ---
 
@@ -445,6 +476,10 @@ SSE 事件：`{"type":"delta","text":"..."}` / `{"type":"done","raw":"...","pars
 - `works/` 是单向导出副本，手改其中的 Markdown 不会回写 `data/`；章节正文仍以 `project.json` 为准。
 - 主题偏好保存在浏览器 localStorage，换浏览器或清缓存后回到默认白天模式。
 - 讨论摘要保存在浏览器 localStorage（按作品与能力隔离），换浏览器或清缓存后丢失；每个能力最多保留 3 条，超出后自动丢弃最旧的摘要。
+- 对话原文只缓存最近 30 条（每条约 6000 字上限），用于刷新后恢复近期上下文；更早的内容依赖摘要，摘要未覆盖的细节仍会丢失。
+- 剧情问答的系统操作依赖 OpenAI function calling：模型或兼容接口不支持 tools 时自动退回普通剧情问答（不再查询或修改数据），需要工具能力时请换用支持函数调用的模型。
+- 单次剧情问答的工具调用最多 6 轮；模型一次提交的写操作最多 20 条，超出会截断，需要分批执行。
+- 错别字标记按「原文片段 + 出现次序」定位，正文被大幅改写后旧标记会失效；不会自动跟随文本移动。
 - 势力层级以 `parentId` 为准：修改上级后，下级条目的 `level` 数值不会级联重算（界面按树的实际深度显示），需要精确层级时应重新保存对应条目。
 - 关系图「展开全部」会一次渲染约 700 个节点，低配设备上滚动与缩放会变慢，日常应逐级展开。
 - 角色名单从设定文档导入时会过滤明显的职位 / 单位名（如「左队」「影卫」「关税」），但仍可能有少量非人物条目混入，需要在角色页手工清理。

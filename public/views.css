@@ -83,18 +83,46 @@
 .volume-caret { width: 10px; flex: none; color: var(--text-3); }
 .volume-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .volume-toggle em { font-style: normal; color: var(--text-3); font-size: 11px; flex: none; }
-.volume-actions { display: flex; gap: 2px; opacity: .45; transition: opacity .15s; flex: none; }
-.volume-head:hover .volume-actions { opacity: 1; }
+.volume-actions { display: flex; gap: 2px; flex: none; }
 .volume-act {
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
-  color: var(--text-3);
+  color: var(--text-2);
   font-size: 11px;
-  padding: 1px 4px;
+  padding: 2px 5px;
   border-radius: 4px;
+  white-space: nowrap;
 }
-.volume-act:hover { background: var(--panel-soft); color: var(--primary); }
-.volume-empty { font-size: 12px; color: var(--text-3); margin: 2px 0 6px 18px; }
+.volume-act:hover {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--border-accent);
+}
+.volume-act[data-vol-del]:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+/* 新建/改名后短暂高亮，帮助作者在长列表里定位 */
+.volume-new { animation: volumeFlash 1.8s ease; border-radius: 6px; }
+@keyframes volumeFlash {
+  0% { background: var(--primary-soft); }
+  100% { background: transparent; }
+}
+.volume-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-3);
+  margin: 4px 0 6px 18px;
+}
+.volume-empty .btn { padding: 2px 8px; font-size: 11px; }
+.volume-menu { display: flex; flex-direction: column; gap: 8px; }
+.volume-menu .btn { justify-content: flex-start; }
+.volume-menu-danger { color: var(--danger); }
+.volume-menu-danger:hover { background: var(--danger-soft); border-color: var(--danger-border); }
 .volume-loose .volume-toggle { color: var(--text-3); }
 .chapter-list {
   flex: 1;
@@ -167,10 +195,20 @@
   white-space: nowrap;
 }
 .editor-meta.save-state { color: var(--success); }
-.editor-area {
+/* 编辑器与高亮镜像层叠放：镜像在下、文字在上，二者排版参数必须完全一致 */
+.editor-stack {
+  position: relative;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
+  background: var(--input-bg);
+}
+.editor-area,
+.editor-mirror {
+  position: absolute;
+  inset: 0;
   width: 100%;
+  height: 100%;
   border: none;
   outline: none;
   resize: none;
@@ -178,10 +216,30 @@
   font-size: 15px;
   line-height: 2;
   font-family: inherit;
-  background: var(--input-bg);
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  box-sizing: border-box;
+}
+.editor-mirror {
+  color: transparent;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+.editor-area {
+  background: transparent;
   color: var(--text);
+  overflow-y: auto;
+  z-index: 1;
 }
 .editor-area::placeholder { color: var(--text-3); }
+.typo-mark {
+  background: var(--typo-mark-bg);
+  border-bottom: 2px solid var(--typo-mark);
+  border-radius: 2px;
+  color: transparent;
+}
 .editor-pager {
   display: flex;
   align-items: center;
@@ -948,8 +1006,9 @@
 }
 .qa-empty { font-size: 12px; line-height: 1.9; color: var(--text-3); }
 
-/* 最近讨论记录：折叠在消息区上方，展开后内部滚动，不挤压输入框 */
+/* 最近讨论记录：固定在消息区上方，摘要列表内部滚动，不挤压输入框 */
 .qa-memory {
+  flex: none;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-soft);
@@ -957,13 +1016,21 @@
   font-size: 12px;
   color: var(--text-2);
 }
-.qa-memory > summary { cursor: pointer; user-select: none; }
+.qa-memory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.qa-memory-details { margin-top: 6px; }
+.qa-memory-details > summary { cursor: pointer; user-select: none; color: var(--text-3); }
+.qa-memory-empty { margin-top: 6px; font-size: 12px; color: var(--text-3); }
 .qa-memory-list {
   margin-top: 6px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 170px;
+  max-height: 120px;
   overflow-y: auto;
 }
 .qa-memory-item { border-top: 1px dashed var(--border); padding-top: 6px; }
@@ -972,6 +1039,114 @@
 .qa-memory-text { color: var(--text); font-size: 12px; line-height: 1.7; }
 .qa-memory-text p { margin: 2px 0; }
 .qa-memory-text ul { margin: 2px 0; padding-left: 16px; }
+
+/* ---------------- 错字标记面板 ---------------- */
+.typo-count { font-size: 11px; color: var(--text-3); font-weight: 400; margin-left: 6px; }
+.typo-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-3);
+  margin-bottom: 4px;
+}
+.typo-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-top: 8px;
+  font-size: 12px;
+  background: var(--panel);
+  cursor: pointer;
+}
+.typo-item:hover { border-color: var(--border-accent); }
+.typo-item.applied { opacity: .65; }
+.typo-item.ignored { opacity: .5; }
+.typo-item.stale { border-style: dashed; }
+.typo-line { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.typo-original { color: var(--danger); text-decoration: line-through; }
+.typo-arrow { color: var(--text-3); }
+.typo-suggestion { color: var(--success); font-weight: 500; }
+.typo-meta { color: var(--text-2); font-size: 11px; margin-top: 4px; line-height: 1.6; }
+.typo-actions { display: flex; gap: 4px; margin-top: 6px; }
+.typo-preview-item {
+  display: flex;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--border);
+  font-size: 13px;
+}
+.typo-preview-item > input { margin-top: 3px; }
+.typo-preview-main { flex: 1; min-width: 0; }
+#typoPreview { max-height: 380px; overflow-y: auto; }
+
+/* ---------------- AI 操作提案 ---------------- */
+.agent-prop {
+  display: flex;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-top: 8px;
+  background: var(--panel);
+}
+.agent-prop.done { opacity: .6; }
+.agent-prop.invalid { border-style: dashed; }
+.agent-prop > input { margin-top: 3px; }
+.agent-prop-main { flex: 1; min-width: 0; }
+.agent-prop-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text);
+}
+.agent-risk {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.agent-risk.high {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
+}
+.agent-risk.low {
+  background: var(--panel-soft);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+}
+.agent-prop-summary { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+.agent-prop-changes { margin-top: 6px; font-size: 12px; color: var(--text); line-height: 1.8; }
+.agent-prop-changes span { color: var(--text-2); }
+.agent-prop-warn { margin-top: 6px; font-size: 12px; color: var(--danger); line-height: 1.7; }
+
+/* ---------------- 工具与索引 ---------------- */
+.agent-tools-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.agent-tool { border-top: 1px dashed var(--border); padding: 8px 0; }
+.agent-tool:first-of-type { border-top: 0; }
+.agent-tool-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
+.agent-tool-desc { font-size: 12px; color: var(--text-2); margin-top: 3px; line-height: 1.6; }
+.agent-tool code { font-size: 11px; color: var(--text-3); }
+.agent-index-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 8px;
+}
+.agent-index-counts b { color: var(--text); margin-right: 4px; }
+.agent-index-block { font-size: 12px; color: var(--text-2); line-height: 1.8; margin-top: 4px; }
+.agent-index-block b { color: var(--text); }
+@media (max-width: 760px) {
+  .agent-tools-grid { grid-template-columns: 1fr; }
+}
 .qa-msg { display: flex; }
 .qa-msg.user { justify-content: flex-end; }
 .qa-msg .bubble {

@@ -31,6 +31,9 @@
   --danger-hover: #fee2e2;
   --mm-link: #dbe3ee;
   --hint-bg: rgba(255, 255, 255, 0.85);
+  /* 错别字行内高亮 */
+  --typo-mark: #f59e0b;
+  --typo-mark-bg: rgba(245, 158, 11, 0.28);
 }
 
 * { box-sizing: border-box; }

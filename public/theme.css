@@ -35,6 +35,8 @@ html[data-theme="dark"] {
   --danger-hover: #3f1d1d;
   --mm-link: #2f3744;
   --hint-bg: rgba(23, 26, 33, 0.85);
+  --typo-mark: #fbbf24;
+  --typo-mark-bg: rgba(251, 191, 36, 0.26);
 }
 
 /* 主色在夜间偏亮，按钮底色单独压深，保证白字对比度 */

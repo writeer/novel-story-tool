@@ -12,6 +12,7 @@ const fs = require('fs');
 const express = require('express');
 const store = require('./lib/store');
 const ai = require('./lib/ai');
+const agentTools = require('./lib/agent-tools');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -460,6 +461,31 @@ function countWords(text) {
   return String(text || '').replace(/\s/g, '').length;
 }
 
+const TYPO_STATUS = ['open', 'applied', 'ignored'];
+
+/**
+ * 错别字标记只存原文片段与出现次序，不存 offset。
+ * 正文被手动修改后由前端按片段重新定位，找不到就显示失效，避免标记错位。
+ */
+function normalizeTypoMarks(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  return list
+    .slice(0, 200)
+    .map((item) => {
+      const body = item || {};
+      return {
+        id: body.id || store.genId('typo'),
+        original: String(body.original || '').slice(0, 40),
+        suggestion: String(body.suggestion || '').slice(0, 60),
+        kind: String(body.kind || 'typo').slice(0, 20),
+        reason: String(body.reason || '').slice(0, 200),
+        occurrence: Math.max(1, Number(body.occurrence) || 1),
+        status: TYPO_STATUS.includes(body.status) ? body.status : 'open'
+      };
+    })
+    .filter((m) => m.original);
+}
+
 function normalizeChapter(raw, project) {
   const body = raw || {};
   const maxChapter = (project.chapters || []).reduce((m, c) => Math.max(m, Number(c.chapter) || 0), 0);
@@ -473,6 +499,7 @@ function normalizeChapter(raw, project) {
     summary: body.summary || '',
     status: body.status || 'draft',
     wordCount: countWords(content),
+    typoMarks: normalizeTypoMarks(body.typoMarks),
     updatedAt: new Date().toISOString()
   };
 }
@@ -510,6 +537,9 @@ app.put('/api/projects/:id/chapters/:chid', (req, res) => {
   }
   if (body.volumeId !== undefined) {
     chapter.volumeId = normalizeVolumeId(project, body.volumeId);
+  }
+  if (body.typoMarks !== undefined) {
+    chapter.typoMarks = normalizeTypoMarks(body.typoMarks);
   }
   chapter.updatedAt = new Date().toISOString();
   store.writeProject(project);
@@ -943,6 +973,147 @@ app.post('/api/ai/generate/stream', async (req, res) => {
   } finally {
     res.write('data: [DONE]\n\n');
     res.end();
+  }
+});
+
+/* ======================================================================
+ * AI 助手工具调用（只读自动执行，写操作只返回提案）
+ * ==================================================================== */
+
+const AGENT_MAX_ROUNDS = 6;
+const AGENT_MAX_CONTEXT = 120000;
+
+// 工具与作品索引：供前端「工具与索引」弹窗展示，不触发模型调用
+app.get('/api/ai/agent/index', (req, res) => {
+  const project = store.readProject(req.query.projectId || '');
+  if (!project) return fail(res, 404, '项目不存在');
+  ok(res, {
+    tools: agentTools.toolCatalog(),
+    index: agentTools.buildProjectIndex(project)
+  });
+});
+
+app.post('/api/ai/agent', async (req, res) => {
+  const { projectId, messages, options, summaries } = req.body || {};
+  if (!projectId) return fail(res, 400, '缺少项目 ID');
+  const cfg = ai.readConfig();
+  if (!cfg.enabled) return fail(res, 400, 'AI 功能未启用，请先在「AI 设置」中开启');
+  const project = store.readProject(projectId);
+  if (!project) return fail(res, 404, '项目不存在');
+
+  // 只带纯文本对话历史；tool 消息由服务端在本次循环内维护
+  const history = (Array.isArray(messages) ? messages : [])
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .slice(-8)
+    .map((m) => ({ role: m.role, content: String(m.content).slice(0, 4000) }));
+  if (!history.length) return fail(res, 400, '请输入要执行的操作');
+
+  let systemPrompt;
+  try {
+    systemPrompt = ai.buildSystemPrompt('agent_ops', null, true);
+  } catch (err) {
+    return fail(res, 400, err.message);
+  }
+  systemPrompt += `\n\n【当前作品索引】\n${JSON.stringify(agentTools.buildProjectIndex(project), null, 2)}`;
+
+  // 把浏览器里记录的讨论摘要带进来，让「上次讨论」在当前问答里仍然可用
+  if (Array.isArray(summaries) && summaries.length) {
+    const lines = summaries
+      .slice(0, 3)
+      .map((s, i) => `${i + 1}. ${s && s.date ? `(${s.date}) ` : ''}${String((s && s.summary) || '').trim()}`)
+      .filter((x) => x.replace(/^\d+\.\s*/, '').trim());
+    if (lines.length) systemPrompt += `\n\n【助手记录的最近讨论摘要】\n${lines.join('\n')}`;
+  }
+
+  const convo = history.slice();
+  const steps = [];
+  const proposals = [];
+  let finalText = '';
+  let usage = null;
+  let model = cfg.model_name;
+  let truncated = false;
+
+  const maxRounds = Math.max(1, Math.min(AGENT_MAX_ROUNDS, Number(options && options.maxRounds) || AGENT_MAX_ROUNDS));
+  const contextSize = () =>
+    systemPrompt.length +
+    JSON.stringify(agentTools.TOOL_DEFS).length +
+    convo.reduce((sum, m) => sum + String(m.content || '').length + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0);
+
+  try {
+    for (let round = 0; round < maxRounds; round += 1) {
+      if (contextSize() > AGENT_MAX_CONTEXT) {
+        finalText = '上下文过大，已停止。请改用更具体的查询，例如先指定某本大纲或某个角色。';
+        break;
+      }
+
+      const result = await ai.callAIWithTools(systemPrompt, convo, {
+        tools: agentTools.TOOL_DEFS,
+        maxTokens: Math.max(4096, Number(cfg.max_tokens) || 0)
+      });
+      usage = result.usage || usage;
+      model = result.model || model;
+      if (result.finishReason === 'length') truncated = true;
+
+      const calls = result.toolCalls || [];
+      if (!calls.length) {
+        finalText = result.content || '';
+        break;
+      }
+
+      convo.push({
+        role: 'assistant',
+        content: result.content || '',
+        tool_calls: calls.map((c) => ({
+          id: c.id,
+          type: 'function',
+          function: { name: c.name, arguments: c.argumentsText || '{}' }
+        }))
+      });
+
+      const readCalls = calls.filter((c) => agentTools.READ_TOOLS.has(c.name));
+      const writeCalls = calls.filter((c) => !agentTools.READ_TOOLS.has(c.name));
+
+      // 只读工具直接执行，把结果回填给模型继续推理
+      readCalls.forEach((call) => {
+        let content = '';
+        try {
+          if (!call.args) throw new Error('工具参数不是合法 JSON');
+          const data = agentTools.execReadTool(project, call.name, call.args);
+          content = JSON.stringify(data);
+          steps.push({ tool: call.name, ok: true, summary: `读取成功（${content.length} 字符）` });
+        } catch (err) {
+          content = JSON.stringify({ error: err.message });
+          steps.push({ tool: call.name, ok: false, summary: err.message });
+        }
+        convo.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          name: call.name,
+          content: String(content).slice(0, 20000)
+        });
+      });
+
+      // 出现写操作就不再继续：转成提案交给用户确认，绝不在这里落库
+      if (writeCalls.length) {
+        writeCalls.slice(0, 20).forEach((call, index) => {
+          const resolved = call.args
+            ? agentTools.resolveProposal(project, call.name, call.args)
+            : { ...agentTools.resolveProposal(project, call.name, {}), valid: false, error: '工具参数不是合法 JSON' };
+          // args 必须一起返回，前端执行时依赖它；只给出预览信息无法落库
+          proposals.push({ id: `p${index + 1}`, tool: call.name, ...resolved, args: call.args || {} });
+        });
+        finalText = result.content || '已生成操作清单，请确认后执行。';
+        break;
+      }
+    }
+
+    if (!finalText && proposals.length) finalText = '已生成操作清单，请确认后执行。';
+    if (!finalText) finalText = '已读取数据，但模型没有给出结论。请换一种更具体的说法，或先指定大纲/章节。';
+
+    recordHistory('agent_ops', model, finalText, usage);
+    ok(res, { reply: finalText, steps, proposals, usage, model, truncated });
+  } catch (err) {
+    fail(res, 502, err.message);
   }
 });
 

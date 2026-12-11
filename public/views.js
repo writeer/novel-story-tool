@@ -127,13 +127,17 @@ function renderWriting() {
           <button class="btn btn-sm btn-ai" id="chAiContinue">AI 续写</button>
           <button class="btn btn-sm btn-ai" id="chAiExpand">AI 扩写</button>
           <button class="btn btn-sm btn-ai" id="chAiPolish">AI 润色</button>
+          <button class="btn btn-sm btn-ai" id="chTypoScan">错字检查</button>
           <span class="editor-meta" id="chWordCount">${ch.wordCount || 0} 字</span>
           <span class="editor-meta save-state" id="chSaveState">已保存</span>
           <button class="btn btn-sm" id="chReading">阅读</button>
           <button class="btn btn-sm btn-ghost" id="chDelete">删除</button>
         </div>
-        <textarea class="editor-area" id="chContent" spellcheck="false"
-          placeholder="从这里开始写正文……&#10;&#10;建议：一段一节，空行分段。">${h(ch.content || '')}</textarea>
+        <div class="editor-stack">
+          <div class="editor-mirror" id="chMirror" aria-hidden="true"></div>
+          <textarea class="editor-area" id="chContent" spellcheck="false"
+            placeholder="从这里开始写正文……&#10;&#10;建议：一段一节，空行分段。">${h(ch.content || '')}</textarea>
+        </div>
         <div class="editor-pager">
           <button class="btn btn-sm" id="chPrev" ${idx <= 0 ? 'disabled' : ''}>← 上一章</button>
           <span class="pager-info">第 ${ch.chapter} 章 / 共 ${chapters.length} 章${findVolume(ch.volumeId) ? ` · ${h(findVolume(ch.volumeId).title)}` : ''}</span>
@@ -151,6 +155,10 @@ function renderWriting() {
           <div id="chapterChars" class="context-chars"></div>
         </div>
         <div class="panel">
+          <div class="panel-title">错字标记 <span class="typo-count" id="typoCount"></span></div>
+          <div id="typoPanel"></div>
+        </div>
+        <div class="panel">
           <div class="panel-title">写作提示</div>
           <p class="hint" style="margin:0">编辑后 1 秒自动保存，Ctrl+S 可立即保存。AI 续写会追加到正文末尾，扩写与润色会替换选中内容或整章。</p>
         </div>
@@ -160,6 +168,8 @@ function renderWriting() {
   bindChapterList();
   bindEditorEvents(ch);
   renderChapterContext(ch);
+  refreshEditorMirror();
+  renderTypoPanel(ch);
 }
 
 /** 左侧分卷 + 章节列表 HTML */
@@ -189,13 +199,19 @@ function renderChapterListHtml(chapters, active) {
       const actions = g.id
         ? `<span class="volume-actions">
              <button class="volume-act" data-vol-add="${g.id}" title="在本卷新建章节">+</button>
-             <button class="volume-act" data-vol-edit="${g.id}" title="重命名分卷">设置</button>
-             <button class="volume-act" data-vol-del="${g.id}" title="删除分卷">删除</button>
+             <button class="volume-act" data-vol-menu="${g.id}" title="分卷操作：新建章节 / 重命名 / 删除">⋯</button>
            </span>`
-        : `<span class="volume-actions"><button class="volume-act" data-vol-add="" title="新建章节">+</button></span>`;
+        : `<span class="volume-actions">
+             <button class="volume-act" data-vol-help="1" title="未分卷说明">?</button>
+             <button class="volume-act" data-vol-add="" title="新建章节">+</button>
+           </span>`;
+      const emptyHtml = `<div class="volume-empty">
+          <span>${g.id ? '本卷还没有章节' : '还没有章节'}</span>
+          <button class="btn btn-sm" data-vol-add="${g.id}" title="新建一章">新建第一章</button>
+        </div>`;
       return `
       <div class="volume-block ${g.id ? '' : 'volume-loose'}" data-vol="${g.id}">
-        <div class="volume-head">
+        <div class="volume-head" ${g.id ? '' : 'title="未分卷不是真实分卷：把章节归入其他分卷或删除章节后，这个分组会自动消失"'}>
           <button class="volume-toggle" data-vol-toggle="${g.id}" ${g.id ? '' : 'disabled'}>
             <span class="volume-caret">${collapsed ? '▸' : '▾'}</span>
             <span class="volume-title">${h(g.title)}</span>
@@ -206,9 +222,7 @@ function renderChapterListHtml(chapters, active) {
         ${
           collapsed
             ? ''
-            : `<div class="volume-chapters">${
-                g.items.map(itemHtml).join('') || '<p class="volume-empty">本卷还没有章节</p>'
-              }</div>`
+            : `<div class="volume-chapters">${g.items.map(itemHtml).join('') || emptyHtml}</div>`
         }
       </div>`;
     })
@@ -246,10 +260,22 @@ function bindChapterList() {
       addChapter(b.dataset.volAdd || null);
     };
   });
+  $$('[data-vol-help]', list).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      toast('未分卷不是真实分卷：把章节归入其他分卷，或删除章节后，这个分组会自动消失');
+    };
+  });
   $$('[data-vol-edit]', list).forEach((b) => {
     b.onclick = (e) => {
       e.stopPropagation();
       openVolumeForm(findVolume(b.dataset.volEdit));
+    };
+  });
+  $$('[data-vol-menu]', list).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      openVolumeMenu(b.dataset.volMenu);
     };
   });
   $$('[data-vol-del]', list).forEach((b) => {
@@ -275,19 +301,64 @@ function openVolumeForm(volume) {
     if (!title) return toast('请填写分卷名称', 'error');
     try {
       await writingSave(true);
+      let focusId = '';
       if (editing) {
         const saved = await api(`/api/projects/${state.project.id}/volumes/${v.id}`, 'PUT', { title });
         Object.assign(v, saved);
+        focusId = v.id;
       } else {
         const created = await api(`/api/projects/${state.project.id}/volumes`, 'POST', { title });
         state.project.volumes.push(created);
+        // 新分卷追加在列表底部，先展开并滚动过去，避免看起来「没创建成功」
+        writingState.collapsed.delete(created.id);
+        focusId = created.id;
       }
       close();
-      toast(editing ? '分卷已更新' : '分卷已创建', 'success');
+      toast(editing ? '分卷已更新' : '分卷已创建，可在卷内新建章节', 'success');
       renderWriting();
+      focusVolumeBlock(focusId);
     } catch (e) {
       toast(e.message, 'error');
     }
+  };
+}
+
+/** 新建/改名后把对应分卷滚到可见位置并短暂高亮，避免新分卷落在列表底部看不见 */
+function focusVolumeBlock(id) {
+  if (!id) return;
+  requestAnimationFrame(() => {
+    const block = document.querySelector(`.volume-block[data-vol="${id}"]`);
+    if (!block) return;
+    block.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    block.classList.add('volume-new');
+    setTimeout(() => block.classList.remove('volume-new'), 1800);
+  });
+}
+
+/** 分卷操作菜单：把新建章节 / 重命名 / 删除收进一个入口，避免挤占分卷标题 */
+function openVolumeMenu(id) {
+  const vol = findVolume(id);
+  if (!vol) return;
+  const { root, close } = openModal({
+    title: `分卷操作 · ${vol.title}`,
+    body: `<div class="volume-menu">
+        <button class="btn" data-vol-menu-add>在本卷新建章节</button>
+        <button class="btn" data-vol-menu-rename>重命名分卷</button>
+        <button class="btn btn-ghost volume-menu-danger" data-vol-menu-del>删除分卷</button>
+      </div>`,
+    footer: '<button class="btn" data-close>取消</button>'
+  });
+  $('[data-vol-menu-add]', root).onclick = () => {
+    close();
+    addChapter(id);
+  };
+  $('[data-vol-menu-rename]', root).onclick = () => {
+    close();
+    openVolumeForm(vol);
+  };
+  $('[data-vol-menu-del]', root).onclick = () => {
+    close();
+    deleteVolume(id);
   };
 }
 
@@ -318,6 +389,7 @@ async function deleteVolume(id) {
 function bindEditorEvents(ch) {
   const titleEl = $('#chTitle');
   const contentEl = $('#chContent');
+  let mirrorTimer = null;
 
   const schedule = () => {
     writingState.dirty = true;
@@ -330,6 +402,16 @@ function bindEditorEvents(ch) {
 
   titleEl.addEventListener('input', schedule);
   contentEl.addEventListener('input', schedule);
+  // 正文变化后重建高亮镜像与错字清单；150ms 防抖，避免每个键都重排 DOM
+  contentEl.addEventListener('input', () => {
+    clearTimeout(mirrorTimer);
+    mirrorTimer = setTimeout(() => {
+      refreshEditorMirror();
+      renderTypoPanel(ch);
+    }, 150);
+  });
+  contentEl.addEventListener('scroll', syncMirrorScroll);
+  $('#chTypoScan').onclick = () => scanChapterTypos(ch);
   $('#chStatus').addEventListener('change', () => {
     schedule();
     writingSave(true);
@@ -573,6 +655,349 @@ function chapterAiContext(ch, extra) {
       outlineNodes: nodes.map((n) => ({ title: n.title, summary: n.summary, detail: n.detail })),
       contentTail: String(ch.content || '').slice(-1500),
       ...(extra || {})
+    }
+  };
+}
+
+/* ---------------- 错别字标记：定位、行内高亮与采用 ---------------- */
+
+/**
+ * 用「原文片段 + 第几次出现」定位标记，不依赖 offset。
+ * 正文被手动修改后可能找不到，此时标记视为失效，而不是画到错误位置。
+ */
+function typoLocate(text, mark) {
+  const needle = String((mark && mark.original) || '');
+  if (!needle) return null;
+  const times = Math.max(1, Number(mark.occurrence) || 1);
+  let from = 0;
+  let idx = -1;
+  for (let i = 0; i < times; i += 1) {
+    idx = text.indexOf(needle, from);
+    if (idx < 0) return null;
+    from = idx + needle.length;
+  }
+  return { start: idx, end: idx + needle.length };
+}
+
+/** 生成镜像层 HTML：保留换行，把命中的片段包进 <mark> */
+function typoMirrorHtml(text, marks) {
+  const ranges = [];
+  (marks || []).forEach((m) => {
+    if (m.status && m.status !== 'open') return;
+    const loc = typoLocate(text, m);
+    if (loc) ranges.push({ ...loc, id: m.id || '' });
+  });
+  ranges.sort((a, b) => a.start - b.start);
+  let out = '';
+  let pos = 0;
+  ranges.forEach((r) => {
+    if (r.start < pos) return; // 重叠标记只保留第一个，避免嵌套 mark
+    out += h(text.slice(pos, r.start));
+    out += `<mark class="typo-mark">${h(text.slice(r.start, r.end))}</mark>`;
+    pos = r.end;
+  });
+  out += h(text.slice(pos));
+  // 末尾补一个换行，保证最后一行高度与 textarea 一致
+  return `${out}\n`;
+}
+
+/** 镜像层与 textarea 的滚动条宽度不同，需要补偿右内边距，否则换行位置会错开 */
+function syncMirrorMetrics() {
+  const el = $('#chContent');
+  const mirror = $('#chMirror');
+  if (!el || !mirror) return;
+  const scrollbar = Math.max(0, el.offsetWidth - el.clientWidth);
+  mirror.style.paddingRight = `${40 + scrollbar}px`;
+}
+
+function syncMirrorScroll() {
+  const el = $('#chContent');
+  const mirror = $('#chMirror');
+  if (!el || !mirror) return;
+  mirror.scrollTop = el.scrollTop;
+  mirror.scrollLeft = el.scrollLeft;
+}
+
+function refreshEditorMirror() {
+  const el = $('#chContent');
+  const mirror = $('#chMirror');
+  if (!el || !mirror) return;
+  const ch = currentChapter();
+  mirror.innerHTML = typoMirrorHtml(el.value, ch ? ch.typoMarks : []);
+  syncMirrorMetrics();
+  syncMirrorScroll();
+}
+
+function renderTypoPanel(ch) {
+  const box = $('#typoPanel');
+  if (!box || !ch) return;
+  const el = $('#chContent');
+  const text = el ? el.value : ch.content || '';
+  const marks = ch.typoMarks || [];
+  const open = marks.filter((m) => m.status === 'open');
+  const countEl = $('#typoCount');
+  if (countEl) countEl.textContent = open.length ? `${open.length} 处待处理` : '';
+
+  if (!marks.length) {
+    box.innerHTML = '<p class="hint" style="margin:0">还没有错字标记。点工具栏「错字检查」，AI 会在正文里标出可疑处。</p>';
+    return;
+  }
+
+  box.innerHTML =
+    `<div class="typo-panel-head">
+       <span>共 ${marks.length} 条 · 待处理 ${open.length}</span>
+       <button class="btn btn-sm btn-ghost" id="typoClearAll">清除全部</button>
+     </div>` +
+    marks
+    .map((m, i) => {
+      const loc = m.status === 'open' ? typoLocate(text, m) : null;
+      const stale = m.status === 'open' && !loc;
+      const statusText =
+        m.status === 'applied' ? '已采用' : m.status === 'ignored' ? '已忽略' : stale ? '原文已修改，标记失效' : '';
+      return `<div class="typo-item ${m.status} ${stale ? 'stale' : ''}" data-typo="${i}">
+        <div class="typo-line">
+          <span class="typo-original">${h(m.original)}</span>
+          <span class="typo-arrow">→</span>
+          <span class="typo-suggestion">${h(m.suggestion || '（无建议）')}</span>
+        </div>
+        <div class="typo-meta">${h(statusText)}${m.reason ? ` · ${h(m.reason)}` : ''}</div>
+        ${
+          m.status === 'open'
+            ? `<div class="typo-actions">
+                 <button class="btn btn-sm" data-typo-locate="${i}" ${loc ? '' : 'disabled'}>定位</button>
+                 <button class="btn btn-sm btn-primary" data-typo-apply="${i}" ${loc ? '' : 'disabled'}>采用</button>
+                 <button class="btn btn-sm btn-ghost" data-typo-ignore="${i}">忽略</button>
+               </div>`
+            : ''
+        }
+      </div>`;
+    })
+    .join('');
+
+  $$('[data-typo-locate]', box).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      locateTypoMark(ch, Number(b.dataset.typoLocate));
+    };
+  });
+  $$('[data-typo-apply]', box).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      applyTypoMark(ch, Number(b.dataset.typoApply));
+    };
+  });
+  $$('[data-typo-ignore]', box).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      ignoreTypoMark(ch, Number(b.dataset.typoIgnore));
+    };
+  });
+  $$('.typo-item', box).forEach((row) => {
+    row.onclick = () => locateTypoMark(ch, Number(row.dataset.typo));
+  });
+  const clearBtn = $('#typoClearAll', box);
+  if (clearBtn) clearBtn.onclick = () => clearTypoMarks(ch);
+}
+
+function locateTypoMark(ch, index) {
+  const el = $('#chContent');
+  const mark = (ch.typoMarks || [])[index];
+  if (!el || !mark) return;
+  const loc = typoLocate(el.value, mark);
+  if (!loc) return toast('原文已修改，找不到该标记', 'error');
+  el.focus();
+  el.setSelectionRange(loc.start, loc.end);
+  const line = el.value.slice(0, loc.start).split('\n').length;
+  const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 30;
+  el.scrollTop = Math.max(0, (line - 3) * lineHeight);
+  syncMirrorScroll();
+}
+
+/** 保存标记（可选同时保存正文）；只回写标记与正文相关字段，避免覆盖编辑器里的新输入 */
+async function saveTypoMarks(ch, marks, content) {
+  const body = { typoMarks: marks };
+  if (content !== undefined) body.content = content;
+  const updated = await api(`/api/projects/${state.project.id}/chapters/${ch.id}`, 'PUT', body);
+  ch.typoMarks = updated.typoMarks || [];
+  if (content !== undefined) {
+    ch.content = updated.content;
+    ch.wordCount = updated.wordCount;
+  }
+}
+
+async function applyTypoMark(ch, index) {
+  const el = $('#chContent');
+  const mark = (ch.typoMarks || [])[index];
+  if (!el || !mark || mark.status !== 'open') return;
+  const loc = typoLocate(el.value, mark);
+  if (!loc) return toast('原文已修改，找不到该标记', 'error');
+
+  // 采用会直接改正文：先取消待触发的自动保存，避免旧内容把修改覆盖回去
+  clearTimeout(writingState.timer);
+  el.setRangeText(mark.suggestion || mark.original, loc.start, loc.end, 'end');
+  mark.status = 'applied';
+  try {
+    await saveTypoMarks(ch, ch.typoMarks, el.value);
+    writingState.dirty = false;
+    setSaveState('已保存');
+    updateWordCount(el.value);
+    renderChapterContext(ch, el.value);
+    refreshEditorMirror();
+    renderTypoPanel(ch);
+    toast('已采用修改并保存', 'success');
+  } catch (e) {
+    mark.status = 'open';
+    // 正文已经改了，保存失败不能让修改丢掉：重新挂上 1 秒自动保存
+    writingState.dirty = true;
+    setSaveState('未保存');
+    clearTimeout(writingState.timer);
+    writingState.timer = setTimeout(() => writingSave(true), 1000);
+    toast(e.message, 'error');
+  }
+}
+
+async function ignoreTypoMark(ch, index) {
+  const mark = (ch.typoMarks || [])[index];
+  if (!mark || mark.status !== 'open') return;
+  mark.status = 'ignored';
+  try {
+    await saveTypoMarks(ch, ch.typoMarks);
+    refreshEditorMirror();
+    renderTypoPanel(ch);
+  } catch (e) {
+    mark.status = 'open';
+    toast(e.message, 'error');
+  }
+}
+
+async function clearTypoMarks(ch) {
+  if (!(ch.typoMarks || []).length) return;
+  if (!(await confirmDialog('清除本章所有错字标记？正文不会被修改。', '清除'))) return;
+  try {
+    await saveTypoMarks(ch, []);
+    refreshEditorMirror();
+    renderTypoPanel(ch);
+    toast('已清除错字标记', 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+/** 调 AI 扫描错字：模型只给原文片段与出现次序，前端负责定位和去重 */
+async function scanChapterTypos(ch) {
+  if (!state.aiConfig.ready) return toast('AI 未配置，请先在「AI 设置」中填写接口信息', 'error');
+  await writingSave(true);
+  const text = ch.content || '';
+  if (!text.trim()) return toast('该章节还没有正文', 'error');
+
+  let data;
+  try {
+    data = await api('/api/ai/generate', 'POST', {
+      scene: 'typo_scan',
+      input: `第 ${ch.chapter} 章《${ch.title}》\n\n${text}`,
+      context: '',
+      options: { temperature: 0.2, maxTokens: 3000 }
+    });
+  } catch (e) {
+    return toast(e.message, 'error');
+  }
+
+  const raw = (data.parsed && data.parsed.data && data.parsed.data.marks) || [];
+  const seen = new Set();
+  const marks = [];
+  raw.forEach((m) => {
+    const original = String((m && m.original) || '').trim();
+    if (!original) return;
+    const occurrence = Math.max(1, Number(m.occurrence) || 1);
+    const key = `${original}|${occurrence}`;
+    if (seen.has(key)) return;
+    if (!typoLocate(text, { original, occurrence })) return;
+    seen.add(key);
+    marks.push({
+      original: original.slice(0, 40),
+      suggestion: String(m.suggestion || '').slice(0, 60),
+      kind: String(m.kind || 'typo').slice(0, 20),
+      reason: String(m.reason || '').slice(0, 200),
+      occurrence,
+      status: 'open'
+    });
+  });
+
+  if (!marks.length) return toast(data.parseError || '没有发现可标记的错别字');
+  openTypoPreview(ch, marks);
+}
+
+/** 扫描结果先预览勾选，确认后才写入章节 */
+function openTypoPreview(ch, marks) {
+  const items = marks.map((m) => ({ ...m, checked: true }));
+  const { root, close } = openModal({
+    title: '错字检查结果',
+    wide: true,
+    body: `
+      <p class="hint" style="margin-top:0">勾选要标记的问题。标记会写进本章数据，并在正文里高亮；采用或忽略后可以逐条处理。重新检查会替换本章尚未处理的旧标记，已采用/已忽略的保留。</p>
+      <div id="typoPreview"></div>`,
+    footer: `<button class="btn" data-close>取消</button>
+             <button class="btn btn-primary" id="typoApply">标记选中</button>`
+  });
+
+  const box = $('#typoPreview', root);
+  const applyBtn = $('#typoApply', root);
+  const render = () => {
+    box.innerHTML = items
+      .map(
+        (m, i) => `<label class="typo-preview-item">
+          <input type="checkbox" data-typo-pick="${i}" ${m.checked ? 'checked' : ''} />
+          <span class="typo-preview-main">
+            <span class="typo-line">
+              <span class="typo-original">${h(m.original)}</span>
+              <span class="typo-arrow">→</span>
+              <span class="typo-suggestion">${h(m.suggestion || '（无建议）')}</span>
+            </span>
+            <span class="typo-meta">${h(m.kind || 'typo')}${m.reason ? ` · ${h(m.reason)}` : ''}</span>
+          </span>
+        </label>`
+      )
+      .join('');
+    $$('[data-typo-pick]', box).forEach((el) => {
+      el.onchange = () => {
+        const item = items[Number(el.dataset.typoPick)];
+        if (item) item.checked = el.checked;
+        updateBtn();
+      };
+    });
+    updateBtn();
+  };
+  const updateBtn = () => {
+    const n = items.filter((m) => m.checked).length;
+    applyBtn.disabled = !n;
+    applyBtn.textContent = n ? `标记选中（${n}）` : '标记选中';
+  };
+  render();
+
+  applyBtn.onclick = async () => {
+    const picked = items.filter((m) => m.checked).map((m) => ({
+      original: m.original,
+      suggestion: m.suggestion,
+      kind: m.kind,
+      reason: m.reason,
+      occurrence: m.occurrence,
+      status: 'open'
+    }));
+    if (!picked.length) return;
+    applyBtn.disabled = true;
+    applyBtn.textContent = '保存中…';
+    try {
+      // 重新扫描时替换旧的未处理标记，已采用/已忽略的保留
+      const kept = (ch.typoMarks || []).filter((m) => m.status !== 'open');
+      await saveTypoMarks(ch, [...kept, ...picked]);
+      close();
+      refreshEditorMirror();
+      renderTypoPanel(ch);
+      toast(`已标记 ${picked.length} 处，可在右侧逐条处理`, 'success');
+    } catch (e) {
+      applyBtn.disabled = false;
+      updateBtn();
+      toast(e.message, 'error');
     }
   };
 }
