@@ -1,0 +1,11 @@
+services:
+  novel-story-tool:
+    build: .
+    container_name: novel-story-tool
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/app/data
+      - ./works:/app/works
+      - ./config:/app/config
+    restart: unless-stopped
