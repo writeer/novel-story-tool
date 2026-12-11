@@ -7,8 +7,10 @@
 - 仓库地址：<https://github.com/writeer/novel-story-tool>
 
 > 本文截图主要使用内置示例作品「生死簿上无名之人」演示界面；项目列表截图会显示本机已有作品的名称与一句话简介。
+>
+> 图片通过 jsDelivr CDN 加载；如果访问较慢，可直接查看仓库中的 [docs/images](https://github.com/writeer/novel-story-tool/tree/main/docs/images) 目录。
 
-![写作工作台](docs/images/03-writing.jpg)
+![写作工作台](https://cdn.jsdelivr.net/gh/writeer/novel-story-tool@main/docs/images/03-writing.jpg)
 
 ## 目录
 
@@ -60,19 +62,19 @@
 
 | 项目列表 | 作品概览 |
 | --- | --- |
-| ![项目列表](docs/images/01-projects.jpg) | ![作品概览](docs/images/02-overview.jpg) |
+| ![项目列表](https://cdn.jsdelivr.net/gh/writeer/novel-story-tool@main/docs/images/01-projects.jpg) | ![作品概览](https://cdn.jsdelivr.net/gh/writeer/novel-story-tool@main/docs/images/02-overview.jpg) |
 
 | 角色档案 | 人物关系网络 |
 | --- | --- |
-| ![角色档案](docs/images/05-characters.jpg) | ![人物关系](docs/images/06-relations.jpg) |
+| ![角色档案](https://cdn.jsdelivr.net/gh/writeer/novel-story-tool@main/docs/images/05-characters.jpg) | ![人物关系](https://cdn.jsdelivr.net/gh/writeer/novel-story-tool@main/docs/images/06-relations.jpg) |
 
 | 大纲导图 | 世界观层级 |
 | --- | --- |
-| ![大纲导图](docs/images/04-outline-map.jpg) | ![世界观](docs/images/07-world.jpg) |
+| ![大纲导图](https://cdn.jsdelivr.net/gh/writeer/novel-story-tool@main/docs/images/04-outline-map.jpg) | ![世界观](https://cdn.jsdelivr.net/gh/writeer/novel-story-tool@main/docs/images/07-world.jpg) |
 
 | AI 助手（剧情问答 + 系统操作） |
 | --- |
-| ![AI 助手](docs/images/08-ai-assistant.jpg) |
+| ![AI 助手](https://cdn.jsdelivr.net/gh/writeer/novel-story-tool@main/docs/images/08-ai-assistant.jpg) |
 
 ## 快速开始
 
@@ -343,7 +345,7 @@ works/<作品名>/
 
 - [AGENTS.md](AGENTS.md)：项目总控，包含架构约定、开发规范与经验记录
 - [agents/](agents/)：各专项子 Agent 的工作规范
-- [docs/images/](docs/images/)：README 使用的界面截图
+- [docs/images](https://github.com/writeer/novel-story-tool/tree/main/docs/images)：README 使用的界面截图
 
 ## 许可与说明
 
